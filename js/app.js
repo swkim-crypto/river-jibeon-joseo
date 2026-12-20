@@ -108,7 +108,7 @@ function initControls(){
   $("btnDxf").onclick=()=>$("fDxf").click();
   $("fDxf").onchange=e=>{const files=[...e.target.files];e.target.value="";runDxfQueue(files)};
   $("btnDsSave").onclick=()=>{if(!cur)return;const d=Object.assign({},cur.data);delete d._fileDec;
-    download(new Blob([JSON.stringify(d,(k,v)=>k==="_ds"?undefined:v)],{type:"application/json"}),cur.data.source.replace(/\.(dxf|zip)$/i,"").replace(/[^0-9A-Za-z가-힣._~-]+/g,"_")+".json")};
+    download(new Blob([JSON.stringify(d,(k,v)=>k==="_ds"?undefined:v)],{type:"application/json"}),(cur.data.source.replace(/\.(dxf|zip)$/i,"").replace(/[^0-9A-Za-z.-]+/g,"_").replace(/^[_.]+|[_.]+$/g,"")||"drawing")+".json")};
   $("btnDsDel").onclick=()=>{if(!cur)return;const i=DS.indexOf(cur);DS.splice(i,1);renderDsSel();setCurrent(DS[Math.max(0,i-1)]||null)};
   // 상세 패널
   $("dSeg").onclick=e=>{const b=e.target.closest("button");if(b&&sel)decide(sel,b.dataset.d)};
@@ -264,7 +264,7 @@ function ask(title,body,buttons,html){
 }
 function download(blob,name){const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000)}
 const today=()=>{const d=new Date();return `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,"0")}${String(d.getDate()).padStart(2,"0")}`};
-const baseName=s=>s.replace(/\.(dxf|zip|json)$/i,"").replace(/[^0-9A-Za-z가-힣._~-]+/g,"_");
+const baseName=s=>s.replace(/\.(dxf|zip|json)$/i,"").replace(/[^0-9A-Za-z가-힣.-]+/g,"_");
 
 /* ---------- 엑셀 ---------- */
 function exportDialog(){

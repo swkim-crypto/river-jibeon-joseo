@@ -10,7 +10,8 @@
 - 지번 문자: 같은 레이어의 TEXT ("123-4답", "산13-3 임")
 - 신규 하천구역: --river 로 지정한 레이어의 닫힌 폴리라인
 """
-import argparse, json, re, collections, sys, time
+import argparse, json, re, collections, sys, time, logging
+logging.getLogger("fontTools").setLevel(logging.ERROR)  # 글꼴 검사 경고 숨김
 import ezdxf
 from shapely.geometry import Polygon, Point, box, mapping
 from shapely.ops import unary_union
@@ -227,7 +228,7 @@ def process_one(path, river_layer, out_dir):
                 "part": geom_rings(inter),
             })
     print("  ", dict(stats))
-    stem = re.sub(r"[^0-9A-Za-z가-힣._~-]+", "_", os.path.splitext(name)[0]).strip("_")
+    stem = re.sub(r"[^0-9A-Za-z.-]+", "_", os.path.splitext(name)[0]).strip("_.") or "drawing"
 
     layers = sorted({f["layer"] for f in features})
     admin = {L: {"sido": "", "sgg": "", "emd": "", "ri": ri_name(L)} for L in layers}

@@ -5,9 +5,9 @@
 ## 작업 흐름 (기본: PC에서 변환)
 
 1. **DWG → DXF**: CAD(EG-BIM 등) 또는 ODA File Converter로 평면도를 DXF로 저장합니다. 폴더 단위 일괄 변환을 권장합니다.
-2. **DXF → 변환 파일(.json)**: PC에서 `tools/변환하기.bat` 위로 DXF 파일들(또는 폴더)을 끌어다 놓습니다.
-   - 처음 한 번 `tools/처음설치.bat` 실행 (Python 3.10 이상 필요)
-   - 하천구역 레이어 이름이 다르면 `tools/레이어목록보기.bat`로 후보를 확인하고 `변환하기.bat`의 `RIVER` 값을 바꿉니다.
+2. **DXF → 변환 파일(.json)**: PC에서 `tools/convert.bat` 위로 DXF 파일들(또는 폴더)을 끌어다 놓습니다.
+   - 처음 한 번 `tools/setup.bat` 실행 (Python 3.10 이상 필요)
+   - 하천구역 레이어 이름이 다르면 `tools/list_layers.bat`로 후보를 확인하고 `convert.bat`의 `RIVER` 값을 바꿉니다.
    - 결과: `data/도면이름.json` 이 생기고 `data/manifest.json` 목록에 추가됩니다. 도면 1개(200MB)에 1분 안팎, 메모리 1.5GB 정도 씁니다.
 3. **앱에서 검토**: `data/` 폴더를 저장소에 push하면 앱이 manifest의 도면을 모두 불러옵니다. 또는 앱의 **변환 파일 올리기**로 .json을 바로 올려도 됩니다(여러 개 가능).
 4. **엑셀 내보내기**: 현재 도면 / 전체 도면 합쳐서 1개 / 도면별 파일 묶음(zip) 중에서 고릅니다.
