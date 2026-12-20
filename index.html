@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>하천구역 편입 지번조서</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0f1217);--panel:light-dark(#f4f6f8,#171b22);--line:light-dark(#d9dee5,#2a313c);
+--ink:light-dark(#10131a,#e8ebf0);--mute:light-dark(#5b6472,#98a2b3);
+--in:#0b4f8a;--out:#c1121f;--rev:#c76a00;--sel:#00a3a3}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 "Noto Sans KR",system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:6px 10px;min-height:34px}
+button:hover{border-color:var(--ink)}
+button.pri{background:var(--in);color:#fff;border-color:var(--in)}
+input,select{border:1px solid var(--line);background:var(--bg);border-radius:6px;padding:5px 8px;min-height:34px}
+:focus-visible{outline:2px solid var(--sel);outline-offset:1px}
+.num{text-align:right;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px;padding:10px 16px;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0;font-weight:700}
+#src{color:var(--mute);font-size:12px}
+.kpis{display:flex;gap:14px;flex-wrap:wrap;margin-left:auto;align-items:center}
+.kpi{display:flex;flex-direction:column;line-height:1.15}
+.kpi b{font-size:18px;font-variant-numeric:tabular-nums}
+.kpi span{font-size:12px;color:var(--mute)}
+.kpi.in b{color:var(--in)}.kpi.rev b{color:var(--rev)}.kpi.out b{color:var(--out)}
+</style>
+<header>
+  <div>
+    <h1>하천구역 편입 지번조서</h1>
+    <div id="src">데이터 불러오는 중…</div>
+  </div>
+  <div class="kpis">
+    <div class="kpi in"><b id="kIn">–</b><span>포함 필지(조각)</span></div>
+    <div class="kpi rev"><b id="kRev">–</b><span>검토 대기</span></div>
+    <div class="kpi out"><b id="kOut">–</b><span>제외</span></div>
+    <div class="kpi"><b id="kArea">–</b><span>포함 편입면적 ㎡</span></div>
+    <button class="pri" id="btnXlsx">엑셀 내보내기</button>
+  </div>
+</header>
+
+<style>
+#dsbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--line);background:var(--panel);font-size:13px}
+#dsbar select{max-width:min(520px,100%)}
+#dsbar .sp{flex:1}
+#dsbar .hint{color:var(--mute)}
+.trial{border-style:dashed}
+#prog{height:8px;background:var(--line);border-radius:4px;overflow:hidden}
+#prog i{display:block;height:100%;width:0;background:var(--in);transition:width .2s}
+.zlist{display:flex;flex-direction:column;gap:4px;max-height:300px;overflow:auto;font-size:13px}
+.zlist label{display:flex;gap:8px;align-items:center;padding:4px 6px;border:1px solid var(--line);border-radius:6px}
+.zlist small{color:var(--mute);margin-left:auto;white-space:nowrap}
+#empty{display:none;position:absolute;inset:0;z-index:900;background:var(--bg);padding:40px 24px;text-align:center;color:var(--mute)}
+#empty.on{display:block}
+</style>
+<div id="dsbar">
+  <label for="dsSel">도면</label>
+  <select id="dsSel" aria-label="도면 선택"></select>
+  <span class="hint" id="dsInfo"></span>
+  <span class="sp"></span>
+  <button id="btnJson" title="PC에서 tools/preprocess.py 로 만든 .json 파일 (여러 개 가능)">변환 파일 올리기 (.json)</button>
+  <button id="btnDxf" class="trial" title="브라우저에서 DXF를 바로 읽어 계산합니다 (시험 기능)">DXF 바로 처리 (시험)</button>
+  <button id="btnDsSave" title="현재 도면의 변환 결과를 .json 으로 저장 (저장소 data 폴더에 넣으면 자동으로 불러옴)">변환 결과 저장</button>
+  <button id="btnDsDel">도면 빼기</button>
+  <input type="file" id="fJson" accept=".json" multiple hidden>
+  <input type="file" id="fDxf" accept=".dxf,.zip" multiple hidden>
+</div>
+
+<style>
+main{flex:1;display:grid;grid-template-columns:minmax(0,600px) minmax(0,1fr);min-height:0}
+@media(max-width:900px){main{grid-template-columns:1fr;grid-template-rows:55% 45%}}
+#left{display:flex;flex-direction:column;border-right:1px solid var(--line);min-height:0;background:var(--bg)}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{border:0;border-radius:0;border-bottom:3px solid transparent;background:none;padding:10px 14px}
+.tabs button[aria-selected=true]{border-bottom-color:var(--in);font-weight:700}
+.pane{display:none;flex:1;min-height:0;flex-direction:column}
+.pane.on{display:flex}
+</style>
+<main>
+<section id="left">
+  <div class="tabs" role="tablist">
+    <button role="tab" data-t="list" aria-selected="true">필지 목록</button>
+    <button role="tab" data-t="rule" aria-selected="false">버림 기준·설정</button>
+    <button role="tab" data-t="admin" aria-selected="false">행정구역</button>
+  </div>
+
+<style>
+.filters{display:flex;flex-wrap:wrap;gap:6px;padding:8px 10px;border-bottom:1px solid var(--line);background:var(--panel)}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chip{padding:4px 10px;border-radius:99px;min-height:30px;font-size:13px}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+#q{width:120px}
+.thead,.row{display:grid;grid-template-columns:92px 74px minmax(0,1fr) 40px 78px 78px 52px;gap:6px;align-items:center;padding:0 10px}
+.thead{font-size:12px;color:var(--mute);height:30px;border-bottom:1px solid var(--line);background:var(--panel)}
+.thead div{cursor:pointer;user-select:none}
+#vwrap{flex:1;overflow:auto;position:relative;min-height:0}
+#vspace{position:relative}
+.row{position:absolute;left:0;right:0;height:32px;border-bottom:1px solid var(--line);cursor:pointer;font-size:13px}
+.row:hover{background:var(--panel)}
+.row.sel{background:color-mix(in srgb,var(--sel) 18%,transparent)}
+.row .jb{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .ri{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--mute)}
+.seg{display:flex;gap:2px}
+.seg button{min-height:24px;padding:0 6px;font-size:12px;border-radius:4px}
+.seg button.on-in{background:var(--in);color:#fff;border-color:var(--in)}
+.seg button.on-out{background:var(--out);color:#fff;border-color:var(--out)}
+.st{font-size:11px;padding:1px 6px;border-radius:4px;white-space:nowrap;justify-self:start}
+.st.in{background:color-mix(in srgb,var(--in) 15%,transparent);color:var(--in)}
+.st.out{background:color-mix(in srgb,var(--out) 15%,transparent);color:var(--out)}
+.st.rev{background:color-mix(in srgb,var(--rev) 18%,transparent);color:var(--rev)}
+.flag{color:var(--rev);font-size:11px}
+.lfoot{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:8px 10px;border-top:1px solid var(--line);font-size:12px;color:var(--mute)}
+.lfoot .grow{flex:1}
+</style>
+  <div class="pane on" id="p-list">
+    <div class="filters">
+      <div class="chips" id="stChips">
+        <button class="chip" data-s="all" aria-pressed="true">전체</button>
+        <button class="chip" data-s="rev" aria-pressed="false">검토 대기</button>
+        <button class="chip" data-s="in" aria-pressed="false">포함</button>
+        <button class="chip" data-s="out" aria-pressed="false">제외</button>
+        <button class="chip" data-s="flag" aria-pressed="false">지번 확인필요</button>
+      </div>
+      <select id="fRi" aria-label="리 선택"><option value="">모든 리</option></select>
+      <select id="fJm" aria-label="지목 선택"><option value="">모든 지목</option></select>
+      <input id="q" placeholder="지번 검색" aria-label="지번 검색">
+    </div>
+    <div class="thead" id="thead">
+      <div>판단</div><div data-k="ri">리</div><div data-k="jibun">지번</div><div data-k="jimok">지목</div>
+      <div class="num" data-k="area_in">편입㎡</div><div class="num" data-k="area_dwg">도면㎡</div><div class="num" data-k="ratio">비율</div>
+    </div>
+    <div id="vwrap" tabindex="0" aria-label="필지 목록. 위아래 화살표로 이동, I 포함, O 제외, A 자동"><div id="vspace"></div></div>
+    <div class="lfoot"><span id="cnt"></span><span class="grow"></span><span>키보드: ↑↓ 이동 · I 포함 · O 제외 · A 자동</span></div>
+  </div>
+
+<style>
+.form{padding:14px 16px;overflow:auto;display:flex;flex-direction:column;gap:16px}
+.form h3{margin:0 0 4px;font-size:15px}
+.form p{margin:0;color:var(--mute);font-size:13px}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.grid2 label{display:flex;flex-direction:column;gap:4px;font-size:13px}
+.bands{display:flex;height:34px;border-radius:6px;overflow:hidden;font-size:12px;color:#fff}
+.bands div{display:flex;align-items:center;justify-content:center;padding:0 6px;white-space:nowrap}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+table.adm{border-collapse:collapse;width:100%;font-size:13px}
+table.adm th,table.adm td{border-bottom:1px solid var(--line);padding:4px;text-align:left}
+table.adm input{width:100%;min-height:30px;padding:3px 6px}
+table.adm .warn{color:var(--rev);font-size:12px}
+</style>
+  <div class="pane" id="p-rule">
+    <div class="form">
+      <div>
+        <h3>짜투리 면적 처리 기준</h3>
+        <p>편입면적(필지와 신규 하천구역이 겹치는 면적)으로 자동 판단합니다. 사람이 직접 포함/제외를 누른 필지는 기준을 바꿔도 그대로 유지됩니다.</p>
+      </div>
+      <div class="grid2">
+        <label>버림 기준: 이 값 미만은 자동 제외 (㎡)<input id="cDrop" type="number" step="0.1" min="0" value="1"></label>
+        <label>검토 상한: 이 값 미만은 검토 대기 (㎡)<input id="cRev" type="number" step="0.1" min="0" value="3"></label>
+      </div>
+      <div class="bands" id="bands"></div>
+      <p id="bandCnt"></p>
+      <div class="grid2">
+        <label>조서 면적 소수 자릿수<select id="cDec"><option value="0">정수 (㎡)</option><option value="1">소수 1자리</option><option value="2">소수 2자리</option></select></label>
+        <label>조서 '구역' 칸 값<input id="cZone" value="하천구역"></label>
+        <label>도면 좌표계 (배경지도 위치 맞춤)<select id="cCrs">
+          <option value="EPSG:5176">Bessel 동부원점 (EPSG:5176)</option>
+          <option value="EPSG:5183">GRS80 동부원점 Y500000 (EPSG:5183)</option>
+        </select></label>
+        <label>같은 지번 조각 합치기<select id="cMerge"><option value="1">합쳐서 1행</option><option value="0">조각마다 1행</option></select></label>
+      </div>
+      <div>
+        <h3>판단 내용 저장·공유</h3>
+        <p>판단은 이 브라우저에 자동 저장됩니다. 다른 사람과 공유하거나 저장소에 남기려면 파일로 내보내 <code>data/decisions.json</code>으로 올려두세요. 앱을 열 때 자동으로 불러옵니다.</p>
+      </div>
+      <div class="btns">
+        <button id="btnDecSave">판단 내용 파일로 저장</button>
+        <label class="btn-like"><button id="btnDecLoadBtn" type="button">판단 파일 불러오기</button><input id="decFile" type="file" accept=".json" hidden></label>
+        <button id="btnDecClear">수동 판단 모두 지우기</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane" id="p-admin">
+    <div class="form">
+      <div>
+        <h3>레이어별 행정구역</h3>
+        <p>도면의 지적 레이어 이름에는 리 이름만 있어서, 시도·시군구·읍면을 여기서 정합니다. 주황색 표시는 확인이 필요한 항목입니다.</p>
+      </div>
+      <table class="adm"><thead><tr><th>리 (레이어)</th><th>시도</th><th>시군구</th><th>읍면동</th><th>리</th></tr></thead><tbody id="admBody"></tbody></table>
+      <div class="btns"><button id="btnAdmSave">행정구역 파일로 저장 (admin.json)</button><button id="btnAdmReset">기본값으로</button></div>
+    </div>
+  </div>
+</section>
+
+<style>
+#right{position:relative;min-height:0;display:flex;flex-direction:column}
+#map{flex:1;min-height:0}
+#detail{border-top:1px solid var(--line);padding:10px 14px;display:none;gap:8px 16px;flex-wrap:wrap;align-items:center;background:var(--panel)}
+#detail.on{display:flex}
+#detail .t{font-weight:700;font-size:15px}
+#detail .m{color:var(--mute);font-size:13px}
+#detail input{flex:1;min-width:180px}
+.legend{background:var(--bg);padding:6px 10px;border-radius:6px;border:1px solid var(--line);font-size:12px;line-height:1.7}
+.legend i{display:inline-block;width:12px;height:12px;margin-right:6px;vertical-align:-1px;border-radius:2px}
+.leaflet-container{font:inherit}
+</style>
+<section id="right">
+  <div id="empty"><h2>불러온 도면이 없습니다</h2><p>PC에서 <code>tools/preprocess.py</code>로 만든 .json 파일을 위의 <b>변환 파일 올리기</b>로 올리거나,<br>저장소의 <code>data/</code> 폴더에 넣고 <code>data/manifest.json</code>에 파일 이름을 적어 두세요.</p><p>시험용으로 <b>DXF 바로 처리</b>를 눌러 DXF(또는 zip)를 브라우저에서 직접 계산할 수도 있습니다.</p></div>
+  <div id="map" aria-label="지도"></div>
+  <div id="detail">
+    <div><div class="t" id="dT"></div><div class="m" id="dM"></div></div>
+    <div class="seg" id="dSeg"><button data-d="in">포함</button><button data-d="out">제외</button><button data-d="auto">자동</button></div>
+    <input id="dMemo" placeholder="판단 사유 메모 (조서 비고란에 들어감)" aria-label="판단 사유 메모">
+  </div>
+</section>
+</main>
+
+<style>
+#modal{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;align-items:center;justify-content:center;z-index:2000}
+#modal.on{display:flex}
+#modal .box{background:var(--bg);border-radius:10px;padding:18px 20px;max-width:440px;width:calc(100% - 32px);display:flex;flex-direction:column;gap:12px}
+#modal h3{margin:0;font-size:16px}
+#modal p{margin:0;color:var(--mute)}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;display:none;z-index:2100}
+</style>
+<div id="modal" role="dialog" aria-modal="true"><div class="box"><h3 id="mT"></h3><p id="mP"></p><div class="btns" id="mB"></div></div></div>
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

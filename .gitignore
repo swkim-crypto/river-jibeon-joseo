@@ -1,0 +1,4 @@
+__pycache__/
+*.dxf
+*.dwg
+.DS_Store

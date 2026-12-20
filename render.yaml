@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: river-jibun-joseo
+    runtime: static
+    buildCommand: ""
+    staticPublishPath: .
+    headers:
+      - path: /data/*
+        name: Cache-Control
+        value: no-cache
