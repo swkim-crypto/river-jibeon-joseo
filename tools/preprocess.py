@@ -54,7 +54,7 @@ def text_point(e):
     return (p.x + dx * math.cos(rot) - dy * math.sin(rot), p.y + dx * math.sin(rot) + dy * math.cos(rot))
 
 
-def read_dxf(path):
+def read_dxf(path, zones_only=False):
     doc = ezdxf.readfile(path)
     msp = doc.modelspace()
     polys = collections.defaultdict(dict)   # layer -> key -> coords
@@ -91,7 +91,7 @@ def read_dxf(path):
             closed = e.closed or (len(pts) > 3 and pts[0] == pts[-1])
             if len(pts) >= 3 and closed:
                 zones[L].append(Polygon(pts).buffer(0))
-        elif is_cad_layer(L):
+        elif not zones_only and is_cad_layer(L):
             walk(e, L)
     # '@@... 지적'(경계) + '@@... 지번'(문자)처럼 나뉜 레이어를 하나로 묶음
     for L in list(texts):
@@ -133,8 +133,9 @@ def zone_summary(zones):
 def process_one(path, river_layer, out_dir):
     import os
     t0 = time.time()
-    polys, texts, zones = read_dxf(path)
     name = os.path.basename(path.replace("\\", "/"))
+    print(f"\n[{name}] 읽는 중… (200MB 도면은 1분 안팎)", flush=True)
+    polys, texts, zones = read_dxf(path)
     print(f"\n[{name}] 읽기 {time.time()-t0:.0f}초, 지적 레이어 {len(polys)}개")
     if river_layer not in zones:
         print("  ! 하천구역 레이어를 찾지 못했습니다:", river_layer)
@@ -240,19 +241,205 @@ def process_one(path, river_layer, out_dir):
     return stem + ".json"
 
 
+# ---------------------------------------------------------------- SHP 지적
+# 좌표계: 도면(DXF)은 기본 Bessel 동부원점(EPSG:5176). 앱(js/app.js)과 같은 정의를 써서 PC/브라우저 결과가 같도록 함
+BESSEL_TOWGS84 = "+towgs84=-115.80,474.99,674.11,1.16,-2.31,-1.63,6.43"
+CRS_DEFS = {
+    "EPSG:5176": "+proj=tmerc +lat_0=38 +lon_0=129.002890277778 +k=1 +x_0=200000 +y_0=500000 +ellps=bessel +units=m +no_defs " + BESSEL_TOWGS84,
+    "EPSG:5183": "+proj=tmerc +lat_0=38 +lon_0=129 +k=1 +x_0=200000 +y_0=500000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs",
+    "EPSG:5186": "+proj=tmerc +lat_0=38 +lon_0=127 +k=1 +x_0=200000 +y_0=600000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs",
+    "EPSG:5187": "+proj=tmerc +lat_0=38 +lon_0=129 +k=1 +x_0=200000 +y_0=600000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs",
+    "EPSG:5174": "+proj=tmerc +lat_0=38 +lon_0=127.002890277778 +k=1 +x_0=200000 +y_0=500000 +ellps=bessel +units=m +no_defs " + BESSEL_TOWGS84,
+    "EPSG:5179": "+proj=tmerc +lat_0=38 +lon_0=127.5 +k=0.9996 +x_0=1000000 +y_0=2000000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs",
+}
+
+
+def prj_to_proj4(wkt):
+    """.prj(WKT)의 투영 변수를 읽어 proj4 문자열로. Bessel이면 한국 표준 7변수(towgs84)를 붙임."""
+    def par(n, d=None):
+        m = re.search(r'PARAMETER\[\s*"%s"\s*,\s*([-\d.eE+]+)' % n, wkt, re.I)
+        return float(m.group(1)) if m else d
+    bessel = bool(re.search(r"bessel", wkt, re.I))
+    if not re.search(r"PROJCS|PROJCRS", wkt, re.I):
+        return "+proj=longlat +datum=WGS84 +no_defs"
+    s = (f"+proj=tmerc +lat_0={par('latitude_of_origin', 38)} +lon_0={par('central_meridian', 127)} "
+         f"+k={par('scale_factor', 1)} +x_0={par('false_easting', 200000)} +y_0={par('false_northing', 500000)} "
+         f"+ellps={'bessel' if bessel else 'GRS80'} +units=m +no_defs")
+    return s + (" " + BESSEL_TOWGS84 if bessel else " +towgs84=0,0,0,0,0,0,0")
+
+
+_BJD = None
+def bjd_lookup(code):
+    """법정동코드 10자리 -> [시도, 시군구, 읍면동, 리]"""
+    global _BJD
+    if _BJD is None:
+        import os
+        p = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "bjd.json")
+        try:
+            _BJD = json.load(open(p, encoding="utf-8"))
+        except Exception:
+            print("  ! data/bjd.json(법정동코드)을 찾지 못해 행정구역을 비워 둡니다")
+            _BJD = {}
+    v = _BJD.get(code)
+    return (v[:4] if v else ["", "", "", ""])
+
+
+def pnu_label(pnu, jibun_txt=""):
+    """PNU 19자리 = 법정동코드10 + 대장구분1(1 토지, 2 임야=산) + 본번4 + 부번4"""
+    pnu = re.sub(r"\D", "", str(pnu or ""))
+    if len(pnu) != 19:
+        return None
+    bon, bu = int(pnu[11:15]), int(pnu[15:19])
+    jb = ("산" if pnu[10] == "2" else "") + str(bon) + (f"-{bu}" if bu else "")
+    jm = re.findall(r"[가-힣]", str(jibun_txt or "").replace("산", "", 1) if str(jibun_txt or "").startswith("산") else str(jibun_txt or ""))
+    return {"code": pnu[:10], "jibun": jb, "jimok": jm[-1] if jm else ""}
+
+
+def shp_rings_to_polys(shape):
+    """SHP 다각형(바깥 고리 시계방향, 구멍 반시계방향) -> shapely (Multi)Polygon"""
+    from shapely.geometry import MultiPolygon
+    pts, parts = shape.points, list(shape.parts) + [len(shape.points)]
+    rings = [pts[parts[i]:parts[i + 1]] for i in range(len(parts) - 1)]
+    outers, holes = [], []
+    for r in rings:
+        if len(r) < 4:
+            continue
+        a = sum((r[i - 1][0] * r[i][1] - r[i][0] * r[i - 1][1]) for i in range(len(r)))
+        (outers if a < 0 else holes).append(r)
+    if not outers:  # 방향이 뒤집힌 자료
+        outers, holes = holes, []
+    polys = [[Polygon(o), []] for o in outers]
+    for h in holes:
+        hp = Polygon(h)
+        for p in polys:
+            if p[0].contains(hp.representative_point()):
+                p[1].append(h); break
+    out = [Polygon(p[0].exterior.coords, p[1]) for p in polys]
+    g = out[0] if len(out) == 1 else MultiPolygon(out)
+    return g if g.is_valid else g.buffer(0)
+
+
+def reproject(tf, g):
+    import numpy as np
+    return shapely.transform(g, lambda c: np.column_stack(tf.transform(c[:, 0], c[:, 1])))
+
+
+def shp_encoding(path):
+    import os
+    cpg = os.path.splitext(path)[0] + ".cpg"
+    if os.path.exists(cpg):
+        t = open(cpg, encoding="ascii", errors="ignore").read().strip().lower()
+        if "utf" in t:
+            return "utf-8"
+        if "949" in t or "euc" in t or "ks" in t:
+            return "cp949"
+    return "cp949"   # 국내 연속지적도 기본
+
+
+def open_shp(path):
+    import shapefile, os
+    r = shapefile.Reader(path, encoding=shp_encoding(path), encodingErrors="replace")
+    prj = os.path.splitext(path)[0] + ".prj"
+    wkt = open(prj, encoding="utf-8", errors="ignore").read() if os.path.exists(prj) else ""
+    names = [f[0] for f in r.fields[1:]]
+    pnu_f = next((n for n in names if n.upper() == "PNU"), None)
+    if not pnu_f and len(r):
+        rec = r.record(0)
+        pnu_f = next((n for n in names if re.fullmatch(r"\d{19}", str(rec[n]))), None)
+    jb_f = next((n for n in names if "JIBUN" in n.upper()), None)
+    return r, wkt, pnu_f, jb_f
+
+
+def shp_zone_polys(path, to_crs):
+    """PNU가 없는 SHP는 구역선(하천구역 등)으로 봄"""
+    from pyproj import Transformer
+    r, wkt, _, _ = open_shp(path)
+    tf = Transformer.from_crs(prj_to_proj4(wkt) if wkt else CRS_DEFS["EPSG:5176"], to_crs, always_xy=True)
+    return [reproject(tf, shp_rings_to_polys(s)) for s in r.shapes() if s.points]
+
+
+def process_shp(path, zones, river_layer, out_dir, zone_crs, zone_src_name):
+    import os
+    from pyproj import Transformer
+    t0 = time.time()
+    name = os.path.basename(path)
+    print(f"\n[{name}] SHP 지적 읽는 중…", flush=True)
+    r, wkt, pnu_f, jb_f = open_shp(path)
+    if not pnu_f:
+        print("  ! PNU 속성을 찾지 못했습니다. 지적 SHP가 맞는지 확인하세요"); return None
+    src = prj_to_proj4(wkt) if wkt else CRS_DEFS["EPSG:5186"]
+    if not wkt:
+        print("  ! .prj 파일이 없어 GRS80 중부원점(EPSG:5186)으로 가정합니다")
+    fwd = Transformer.from_crs(src, zone_crs, always_xy=True)
+    inv = Transformer.from_crs(zone_crs, src, always_xy=True)
+    R = unary_union(zones[river_layer])
+    # 하천구역 범위(+500m)를 SHP 좌표로 바꿔 먼저 걸러냄
+    x0, y0, x1, y1 = R.bounds
+    cx, cy = inv.transform([x0 - 500, x1 + 500, x0 - 500, x1 + 500], [y0 - 500, y0 - 500, y1 + 500, y1 + 500])
+    bb = (min(cx), min(cy), max(cx), max(cy))
+    feats, stats, fid = [], collections.Counter(), 0
+    admin = {}
+    for i, sr in enumerate(r.iterShapeRecords()):
+        s = sr.shape
+        if not s.points:
+            continue
+        b = s.bbox
+        if b[2] < bb[0] or b[0] > bb[2] or b[3] < bb[1] or b[1] > bb[3]:
+            continue
+        stats["near"] += 1
+        g = reproject(fwd, shp_rings_to_polys(s))
+        if g.is_empty or g.area <= 0 or not g.intersects(R):
+            continue
+        inter = g.intersection(R)
+        ia = inter.area
+        if ia <= 0:
+            continue
+        rec = sr.record
+        lab = pnu_label(rec[pnu_f], rec[jb_f] if jb_f else "")
+        flag = ""
+        if not lab:
+            lab, flag = {"code": "", "jibun": "", "jimok": ""}, "PNU없음"
+        sido, sgg, emd, ri = bjd_lookup(lab["code"])
+        if lab["code"] and not sido:
+            flag = "법정동코드없음"
+        L = " ".join(x for x in (sgg, emd, ri) if x) or lab["code"] or "미상"
+        admin[L] = {"sido": sido, "sgg": sgg, "emd": emd, "ri": ri or emd}
+        stats["flag_" + (flag or "ok")] += 1
+        fid += 1
+        feats.append({"id": fid, "layer": L, "ri": ri or emd, "jibun": lab["jibun"], "jimok": lab["jimok"],
+                      "pnu": re.sub(r"\D", "", str(rec[pnu_f] or "")), "area_dwg": round(g.area, 2), "area_in": round(ia, 2),
+                      "ratio": round(ia / g.area, 4), "flag": flag, "geom": geom_rings(g), "part": geom_rings(inter)})
+    print("  ", dict(stats))
+    if not feats:
+        print("  ! 하천구역과 겹치는 지적이 없습니다 (좌표계나 구역 레이어 확인)"); return None
+    gb = unary_union([box(*Polygon(f["geom"][0][0]).bounds) for f in feats]).bounds
+    Rc = R.intersection(box(gb[0] - 500, gb[1] - 500, gb[2] + 500, gb[3] + 500))
+    asc = re.sub(r"[^0-9A-Za-z.-]+", "_", os.path.splitext(name)[0]).strip("_.")
+    sggc = collections.Counter(f["pnu"][:5] for f in feats if f.get("pnu")).most_common(1)
+    stem = "shp_" + "_".join(x for x in (sggc[0][0] if sggc else "", asc) if x)
+    crs_name = next((k for k, v in CRS_DEFS.items() if v == zone_crs), "EPSG:5176")
+    json.dump({"source": name, "source_type": "shp", "zone_source": zone_src_name, "river_layer": river_layer, "crs_default": crs_name,
+               "features": feats, "river": geom_rings(Rc.simplify(0.05)), "admin_default": admin},
+              open(os.path.join(out_dir, stem + ".json"), "w", encoding="utf-8"), ensure_ascii=False, separators=(",", ":"))
+    print(f"  저장: {stem}.json ({len(feats)}개 조각, {time.time()-t0:.0f}초)")
+    return stem + ".json"
+
 
 def main():
     import os, glob
-    ap = argparse.ArgumentParser(description="평면도 DXF -> 편입필지 JSON (여러 파일 가능)")
-    ap.add_argument("dxf", nargs="+", help="DXF 파일들 (폴더를 주면 안의 *.dxf 전부)")
+    ap = argparse.ArgumentParser(description="평면도 DXF 또는 지적 SHP -> 편입필지 JSON (여러 파일 가능)")
+    ap.add_argument("dxf", nargs="+", help="DXF/SHP 파일들 (폴더를 주면 안의 *.dxf, *.shp 전부). SHP 지적을 줄 때는 구역선 DXF(또는 SHP)를 같이 줌")
+    ap.add_argument("--dxf-crs", default="EPSG:5176", choices=sorted(CRS_DEFS), help="구역선 DXF의 좌표계 (기본 Bessel 동부원점)")
     ap.add_argument("--river", default="!!!하천구역(25.07.10)-상류와맞춤", help="신규 하천구역 레이어 이름")
     ap.add_argument("--out", default="data")
     ap.add_argument("--list-layers", action="store_true", help="하천구역 후보 레이어만 보여주고 끝냄")
     a = ap.parse_args()
     files = []
     for p in a.dxf:
-        files += sorted(glob.glob(os.path.join(p, "*.dxf")) + glob.glob(os.path.join(p, "*.DXF"))) if os.path.isdir(p) else [p]
+        files += sorted(glob.glob(os.path.join(p, "*.[dD][xX][fF]")) + glob.glob(os.path.join(p, "*.[sS][hH][pP]"))) if os.path.isdir(p) else [p]
     os.makedirs(a.out, exist_ok=True)
+    shps = [f for f in files if f.lower().endswith(".shp")]
+    dxfs = [f for f in files if f.lower().endswith(".dxf")]
     if a.list_layers:
         for f in files:
             _, _, zones = read_dxf(f)
@@ -260,7 +447,33 @@ def main():
             for L, n, ar in zone_summary(zones):
                 print(f"  {L}  ({n}개, {ar})")
         return
-    done = [x for x in (process_one(f, a.river, a.out) for f in files) if x]
+    if shps:
+        # SHP 모드: PNU가 있는 SHP = 지적, 나머지 SHP와 DXF = 구역선
+        zone_crs = CRS_DEFS[a.dxf_crs]
+        cad, zones, zsrc = [], collections.defaultdict(list), []
+        for f in shps:
+            _, _, pnu_f, _ = open_shp(f)
+            if pnu_f:
+                cad.append(f)
+            else:
+                zones[os.path.splitext(os.path.basename(f))[0]] += shp_zone_polys(f, zone_crs); zsrc.append(os.path.basename(f))
+        for f in dxfs:
+            print(f"\n[{os.path.basename(f)}] 구역선 읽는 중…", flush=True)
+            for L, g in read_dxf(f, zones_only=True)[2].items():
+                zones[L] += g
+            zsrc.append(os.path.basename(f))
+        river = a.river if a.river in zones else (next(iter(zones)) if len(zones) == 1 else None)
+        if not cad or not river:
+            print("\n! SHP 처리에는 PNU가 있는 지적 SHP와, 하천구역이 든 구역선 DXF(또는 SHP)가 함께 필요합니다.")
+            if zones:
+                print("  구역 후보 (닫힌 도형 수, 면적 km2):")
+                for L, n, ar in zone_summary(zones):
+                    print(f"    {L}  ({n}개, {ar})")
+            return
+        done = [x for x in (process_shp(f, zones, river, a.out, zone_crs, ", ".join(zsrc)) for f in cad) if x]
+        files = cad
+    else:
+        done = [x for x in (process_one(f, a.river, a.out) for f in files) if x]
     mpath = os.path.join(a.out, "manifest.json")
     try:
         man = json.load(open(mpath, encoding="utf-8"))
@@ -270,7 +483,7 @@ def main():
         if d not in man:
             man.append(d)
     json.dump(man, open(mpath, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    print(f"\n완료: {len(done)}/{len(files)}개 도면. 목록 파일 {mpath} 갱신")
+    print(f"\n완료: {len(done)}/{len(files)}개. 목록 파일 {mpath} 갱신")
 
 
 if __name__ == "__main__":

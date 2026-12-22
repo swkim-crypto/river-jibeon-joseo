@@ -71,11 +71,13 @@ header h1{font-size:18px;margin:0;font-weight:700}
   <span class="hint" id="dsInfo"></span>
   <span class="sp"></span>
   <button id="btnJson" title="PC에서 tools/preprocess.py 로 만든 .json 파일 (여러 개 가능)">변환 파일 올리기 (.json)</button>
+  <button id="btnShp" title="지적 SHP 묶음(.shp .dbf .prj, 또는 zip)과 하천구역이 든 구역선 DXF를 함께 선택하세요">SHP 지적 처리</button>
   <button id="btnDxf" class="trial" title="브라우저에서 DXF를 바로 읽어 계산합니다 (시험 기능)">DXF 바로 처리 (시험)</button>
   <button id="btnDsSave" title="현재 도면의 변환 결과를 .json 으로 저장 (저장소 data 폴더에 넣으면 자동으로 불러옴)">변환 결과 저장</button>
   <button id="btnDsDel">도면 빼기</button>
   <input type="file" id="fJson" accept=".json" multiple hidden>
   <input type="file" id="fDxf" accept=".dxf,.zip" multiple hidden>
+  <input type="file" id="fShp" accept=".shp,.dbf,.prj,.cpg,.shx,.zip,.dxf" multiple hidden>
 </div>
 
 <style>
@@ -173,7 +175,10 @@ table.adm .warn{color:var(--rev);font-size:12px}
       <p id="bandCnt"></p>
       <div class="grid2">
         <label>조서 면적 소수 자릿수<select id="cDec"><option value="0">정수 (㎡)</option><option value="1">소수 1자리</option><option value="2">소수 2자리</option></select></label>
-        <label>조서 '구역' 칸 값<input id="cZone" value="하천구역"></label>
+        <label>검토용 엑셀 '구역' 칸 값<input id="cZone" value="하천구역"></label>
+        <label>납품 양식 '구역' 칸 (좌1·우2 등 정해지기 전 임시값)<input id="cDzone" value=""></label>
+        <label>하천명 (납품 양식 집계표 제목)<input id="cRiver" value="낙동강"></label>
+        <label>납품 지번조서 시트 한 단의 줄 수 (A4 세로 기준 70)<input id="cPage" type="number" min="10" max="200" value="70"></label>
         <label>도면 좌표계 (배경지도 위치 맞춤)<select id="cCrs">
           <option value="EPSG:5176">Bessel 동부원점 (EPSG:5176)</option>
           <option value="EPSG:5183">GRS80 동부원점 Y500000 (EPSG:5183)</option>
@@ -242,6 +247,7 @@ table.adm .warn{color:var(--rev);font-size:12px}
 <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.11.0/proj4.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fflate@0.8.2/umd/index.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
