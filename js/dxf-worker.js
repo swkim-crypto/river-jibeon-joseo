@@ -30,7 +30,7 @@ self.onmessage = async (e) => {
   try {
     if (e.data.cmd === "parse") await parse(e.data.file, false, e.data.zone);
     else if (e.data.cmd === "compute") compute(e.data.river);
-    else if (e.data.cmd === "parseShp") await parseShp(e.data.files, e.data.zone);
+    else if (e.data.cmd === "parseShp") await parseShp(e.data.files, e.data.zone, e.data.paths);
     else if (e.data.cmd === "parseZones") await parseZones(e.data.files);
     else if (e.data.cmd === "getZone") getZone(e.data.layer, e.data.zoneCrs);
     else if (e.data.cmd === "computeShp") await computeShp(e.data.river, e.data.zoneCrs);
@@ -395,35 +395,50 @@ function pnuLabel(pnu, jb) {
 function signedArea(r) { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += r[j][0] * r[i][1] - r[i][0] * r[j][1]; return a / 2; }
 
 // 파일 묶기: 이름(확장자 뺀)별 .shp/.dbf/.prj/.cpg, zip 안 파일도 풀어서
-async function collectFiles(files) {
+async function collectFiles(files, paths) {
+  // 세트 = 같은 폴더 + 같은 이름(확장자 제외). 하위 폴더에 같은 이름이 있어도 섞이지 않음
   const sets = {}, dxfs = [];
-  const put = (name, data) => {
-    const m = name.split("/").pop().match(/^(.*)\.(shp|dbf|prj|cpg|shx|dxf)$/i); if (!m) return;
+  const put = (path, data) => {
+    const parts = path.replace(/\\/g, "/").split("/"), file = parts.pop(), dir = parts.join("/");
+    const m = file.match(/^(.*)\.(shp|dbf|prj|cpg|shx|dxf)$/i); if (!m) return;
     const ext = m[2].toLowerCase();
-    if (ext === "dxf") { dxfs.push({ name: m[0], blob: data instanceof Blob ? data : new Blob([data]) }); return; }
-    (sets[m[1]] ||= { name: m[1] })[ext] = data;
+    if (ext === "dxf") { dxfs.push({ name: file, blob: data instanceof Blob ? data : new Blob([data]) }); return; }
+    const key = dir + "/" + m[1];
+    (sets[key] ||= { name: m[1], dir, label: (dir ? dir.split("/").pop() + "/" : "") + m[1] })[ext] = data;
   };
-  for (const f of files) {
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i], p = (paths && paths[i]) || f.name;
     if (/\.zip$/i.test(f.name)) {
+      const zdir = p.replace(/\.zip$/i, "");
       const z = fflate.unzipSync(new Uint8Array(await f.arrayBuffer()));
       for (const [n, d] of Object.entries(z)) {
         let nm = n; if (/[\u0080-\u00ff]/.test(nm)) { try { const k = new TextDecoder("euc-kr").decode(Uint8Array.from(nm, c => c.charCodeAt(0) & 255)); if (!k.includes("\ufffd")) nm = k; } catch (e) { } }
-        put(nm, d);
+        put(zdir + "/" + nm, d);
       }
-    } else put(f.name, f);
+    } else put(p, f);
   }
   for (const s of Object.values(sets)) for (const k of ["shp", "dbf", "prj", "cpg"]) if (s[k] instanceof Blob) s[k] = new Uint8Array(await s[k].arrayBuffer());
-  // 이름이 조금 다른 .prj/.dbf 짝 맞추기 (밑줄·공백 차이 무시)
-  const norm = n => n.replace(/[\s_\-]+/g, "").toLowerCase();
-  const all = Object.values(sets), main = all.filter(s => s.shp);
+  // 짝이 없는 .dbf/.prj/.cpg 맞추기: ① 같은 폴더에서 밑줄·공백·괄호만 다른 이름 ② 같은 폴더에 .shp가 하나뿐이면 그 폴더의 남은 파일
+  // ③ .prj는 같은 폴더에 하나뿐이면 그 폴더의 모든 SHP에 같이 씀(좌표계는 보통 같음)
+  const norm = n => n.replace(/[\s_\-()（）\[\]]+/g, "").toLowerCase();
+  const all = Object.values(sets), main = all.filter(s => s.shp), orphan = all.filter(s => !s.shp);
   for (const m of main) for (const k of ["dbf", "prj", "cpg"]) if (!m[k]) {
-    const o = all.find(s => s !== m && s[k] && !s.shp && norm(s.name) === norm(m.name)) || (main.length === 1 ? all.find(s => s !== m && s[k] && !s.shp) : null);
+    const same = orphan.filter(s => s[k] && s.dir === m.dir);
+    const shpsHere = main.filter(s => s.dir === m.dir);
+    const o = same.find(s => norm(s.name) === norm(m.name)) || (shpsHere.length === 1 && same.length === 1 ? same[0] : null)
+      || (k === "prj" && same.length === 1 ? same[0] : null)
+      || (k === "prj" && !same.length && all.filter(s => s.prj && s.dir === m.dir).length === 1 ? all.find(s => s.prj && s.dir === m.dir) : null);
     if (o) m[k] = o[k];
   }
-  const missing = main.filter(s => !s.dbf).map(s => s.name);
-  if (missing.length && main.length === missing.length) throw new Error(`.shp와 같은 이름의 .dbf 파일이 함께 선택되지 않았습니다: ${missing.join(", ")}. 파일 선택 창에서 .shp .dbf .prj 를 모두 (Ctrl 또는 Shift로) 골라 주세요.`);
+  // 이름이 같은 세트가 여러 폴더에 있으면 표시 이름에 폴더를 붙임
+  const cnt = {}; for (const m of main) cnt[m.name] = (cnt[m.name] || 0) + 1;
+  for (const m of main) m.show = cnt[m.name] > 1 ? m.label : m.name;
+  const missing = main.filter(s => !s.dbf).map(s => s.show);
+  if (missing.length && main.length === missing.length) throw new Error(`.shp와 같은 이름의 .dbf 파일이 없습니다: ${missing.join(", ")}. SHP가 든 폴더를 고르거나, .shp .dbf .shx .prj를 모두 고르세요.`);
+  SKIPPED = missing;
   return { sets: main.filter(s => s.dbf), dxfs };
 }
+let SKIPPED = [];
 function readDbf(u8, enc) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
   const n = dv.getUint32(4, true), hl = dv.getUint16(8, true), rl = dv.getUint16(10, true);
@@ -465,9 +480,9 @@ function setInfo(s) {
   return { dbf, pnuF, jbF: dbf.fields.find(f => /JIBUN/i.test(f.name)), proj: prjToProj4(s.prj ? new TextDecoder().decode(s.prj) : "") };
 }
 let SH = null;
-async function parseShp(files, storedZone) {
+async function parseShp(files, storedZone, paths) {
   progress("파일 확인 중", 0);
-  const { sets, dxfs } = await collectFiles(files);
+  const { sets, dxfs } = await collectFiles(files, paths);
   const cad = [], zoneSets = [];
   for (const s of sets) { const info = setInfo(s); (info.pnuF ? cad : zoneSets).push(Object.assign(s, info)); }
   if (!cad.length) throw new Error(sets.length ? `PNU 속성이 있는 지적 SHP를 찾지 못했습니다. 읽은 SHP: ${sets.map(s => s.name + " [" + s.dbf_fields + "]").join(", ")}` : "지적 SHP를 찾지 못했습니다. .shp .dbf .prj 파일을 모두 골라 주세요");
@@ -479,7 +494,7 @@ async function parseShp(files, storedZone) {
   for (const z of zoneSets) list.push({ layer: "[SHP] " + z.name, count: z.dbf.n, area: 0 });
   list.sort((a, b) => b.area - a.area);
   if (!list.length) throw new Error("구역선이 없습니다. 먼저 '구역선 설정'에서 하천구역이 든 DXF를 지정하세요");
-  post({ type: "zones", zones: list, cadLayers: cad.length, name: cad.map(c => c.name).join(", "), version: "SHP", shp: true });
+  post({ type: "zones", zones: list, cadLayers: cad.length, name: cad.map(c => c.show || c.name).join(", "), version: "SHP", shp: true, skipped: SKIPPED, noPrj: cad.filter(c => !c.prj).map(c => c.show || c.name) });
 }
 async function computeShp(riverLayer, zoneCrs) {
   const ZC = CRS_DEFS[zoneCrs] || CRS_DEFS["EPSG:5176"];
@@ -503,7 +518,7 @@ async function computeShp(riverLayer, zoneCrs) {
     const feats = [], stats = { near: 0 }, admin = {};
     let fid = 0, k = 0;
     for (const rec of shpRecords(set.shp)) {
-      if (++k % 5000 === 0) progress(`편입면적 계산 중 (${set.name})`, Math.round(k / set.dbf.n * 100));
+      if (++k % 5000 === 0) progress(`편입면적 계산 중 (${set.show || set.name})`, Math.round(k / set.dbf.n * 100));
       const b = rec.bb; if (b[2] < sb[0] || b[0] > sb[2] || b[3] < sb[1] || b[1] > sb[3]) continue;
       stats.near++;
       const raw = shpPolys(rec, fwd); if (!raw.length) continue;
@@ -535,7 +550,7 @@ async function computeShp(riverLayer, zoneCrs) {
     if (!feats.length) continue;
     const fb = bboxOf(feats.flatMap(f => f.geom[0][0])), win = [fb[0] - 500, fb[1] - 500, fb[2] + 500, fb[3] + 500];
     const Rc = []; for (const p of R) { const ex = clipRing(p[0], win); if (ex) Rc.push([ex]); }
-    datas.push({ source: set.name + ".shp", source_type: "shp", zone_source: riverLayer, river_layer: riverLayer.replace(/^\[SHP\] /, ""), crs_default: zoneCrs, engine: "browser",
+    datas.push({ source: (set.show || set.name) + ".shp", source_type: "shp", no_prj: !set.prj, zone_source: riverLayer, river_layer: riverLayer.replace(/^\[SHP\] /, ""), crs_default: zoneCrs, engine: "browser",
       features: feats, river: Rc.map(p => p.map(r => r2(closeRing(r)))), admin_default: admin, stats });
   }
   progress("완료", 100);

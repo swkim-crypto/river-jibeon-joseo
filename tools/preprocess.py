@@ -343,10 +343,15 @@ def sidecar(path, ext):
     for e in (ext, ext.upper()):
         if os.path.exists(base + e):
             return base + e
-    norm = lambda n: re.sub(r"[\s_\-]+", "", os.path.splitext(os.path.basename(n))[0]).lower()
-    for c in glob.glob(os.path.join(os.path.dirname(path) or ".", "*" + ext)) + glob.glob(os.path.join(os.path.dirname(path) or ".", "*" + ext.upper())):
+    norm = lambda n: re.sub(r"[\s_\-()\[\]]+", "", os.path.splitext(os.path.basename(n))[0]).lower()
+    d = os.path.dirname(path) or "."
+    cands = sorted(set(glob.glob(os.path.join(d, "*" + ext)) + glob.glob(os.path.join(d, "*" + ext.upper()))))
+    for c in cands:
         if norm(c) == norm(path):
             return c
+    shps = glob.glob(os.path.join(d, "*.[sS][hH][pP]"))
+    if len(cands) == 1 and (len(shps) == 1 or ext == ".prj"):   # 폴더에 하나뿐이면 그것을 씀 (.prj는 여러 SHP가 같이 씀)
+        return cands[0]
     return None
 
 
@@ -433,6 +438,9 @@ def process_shp(path, zones, river_layer, out_dir, zone_crs, zone_src_name):
     gb = unary_union([box(*Polygon(f["geom"][0][0]).bounds) for f in feats]).bounds
     Rc = R.intersection(box(gb[0] - 500, gb[1] - 500, gb[2] + 500, gb[3] + 500))
     asc = re.sub(r"[^0-9A-Za-z.-]+", "_", os.path.splitext(name)[0]).strip("_.")
+    parent = re.sub(r"[^0-9A-Za-z.-]+", "_", os.path.basename(os.path.dirname(os.path.abspath(path)))).strip("_.")
+    if os.path.exists(os.path.join(out_dir, "shp_" + "_".join(x for x in (collections.Counter(f["pnu"][:5] for f in feats if f.get("pnu")).most_common(1)[0][0], asc) if x) + ".json")) and parent:
+        asc = (asc + "_" + parent).strip("_")   # 다른 폴더에 같은 이름 세트가 있으면 덮어쓰지 않도록
     sggc = collections.Counter(f["pnu"][:5] for f in feats if f.get("pnu")).most_common(1)
     stem = "shp_" + "_".join(x for x in (sggc[0][0] if sggc else "", asc) if x)
     crs_name = next((k for k, v in CRS_DEFS.items() if v == zone_crs), "EPSG:5176")
@@ -454,7 +462,7 @@ def main():
     a = ap.parse_args()
     files = []
     for p in a.dxf:
-        files += sorted(glob.glob(os.path.join(p, "*.[dD][xX][fF]")) + glob.glob(os.path.join(p, "*.[sS][hH][pP]"))) if os.path.isdir(p) else [p]
+        files += sorted(glob.glob(os.path.join(p, "**", "*.[dD][xX][fF]"), recursive=True) + glob.glob(os.path.join(p, "**", "*.[sS][hH][pP]"), recursive=True)) if os.path.isdir(p) else [p]
     os.makedirs(a.out, exist_ok=True)
     shps = [f for f in files if f.lower().endswith(".shp")]
     dxfs = [f for f in files if f.lower().endswith(".dxf")]

@@ -545,6 +545,7 @@ async function deliveryBook(sido,sgg,list){
 function cmpJ(x,y){const p=jibunKey(x||""),q=jibunKey(y||"");for(let i=0;i<3;i++)if(p[i]!==q[i])return p[i]-q[i];return 0}
 
 /* ---------- SHP 지적 처리 ---------- */
+let SHPINFO={total:0,skipped:[],noPrj:[]};
 function runShp(files){
   return new Promise(resolve=>{
     let w;try{w=new Worker("js/dxf-worker.js")}catch(e){toast("이 브라우저에서는 처리할 수 없습니다");return resolve(null)}
@@ -556,6 +557,7 @@ function runShp(files){
       const m=e.data;
       if(m.type==="progress"){const s=$("pgStage"),p=document.querySelector("#prog i");if(s)s.textContent=`${m.stage} ${m.pct}%`;if(p)p.style.width=m.pct+"%"}
       else if(m.type==="zones"){
+        SHPINFO={total:m.cadLayers||0,skipped:m.skipped||[],noPrj:m.noPrj||[]};
         const dateOf=s=>{const d=s.match(/(\d{2})\.(\d{2})\.(\d{2})/);return d?d[1]+d[2]+d[3]:""};
         const cand=m.zones.filter(z=>/하천구역/.test(z.layer)&&!/기수립|해치|폐천|홍수/.test(z.layer)).sort((a,b)=>dateOf(b.layer).localeCompare(dateOf(a.layer))||b.area-a.area);
         const stored=m.zones.find(z=>z.layer.startsWith("[저장된 구역선] "));
@@ -572,11 +574,14 @@ function runShp(files){
         const ds=(m.datas||[]).filter(d=>d.features.length);
         if(!ds.length){ask("편입 필지 없음","선택한 하천구역과 겹치는 지적이 없습니다. 구역 레이어와 좌표계를 확인하세요.",[["확인",null]]);return resolve(false)}
         for(const d of ds)addDataset(d,"browser-shp");
-        toast(`SHP ${ds.length}개: ${fmt(ds.reduce((s,d)=>s+d.features.length,0))}개 조각 (${Math.round((Date.now()-t0)/1000)}초)`);resolve(true);
+        const empty=(m.datas||[]).length<SHPINFO.total?SHPINFO.total-(m.datas||[]).length:0;
+        const notes=[];if(SHPINFO.skipped.length)notes.push(`.dbf가 없어 건너뜀: ${SHPINFO.skipped.join(", ")}`);if(SHPINFO.noPrj.length)notes.push(`.prj가 없어 구역선 좌표계로 가정: ${SHPINFO.noPrj.join(", ")}`);if(empty)notes.push(`하천구역과 겹치는 필지가 없는 세트 ${empty}개`);
+        const msg=`SHP ${ds.length}개 세트: ${ds.map(d=>`${d.source} ${fmt(d.features.length)}`).join(", ")} (${Math.round((Date.now()-t0)/1000)}초)`;
+        if(notes.length)ask("SHP 처리 완료",msg+"\n\n"+notes.join("\n"),[["확인",null]]);else toast(msg);resolve(true);
       }
       else if(m.type==="error"){w.terminate();ask("SHP 처리 실패",m.message,[["확인",null]]);resolve(false)}
     };
-    w.postMessage({cmd:"parseShp",files,zone:ZONE});
+    w.postMessage({cmd:"parseShp",files,paths:files.map(f=>f.webkitRelativePath||f.name),zone:ZONE});
   });
 }
 
@@ -633,19 +638,21 @@ async function addLedgerFiles(files){
 }
 
 /* ---------- 작업 추가 창 ---------- */
-let JOB={shp:[],dxf:null};
-function openJob(){JOB={shp:[],dxf:null};updJob();$("job").classList.add("on");$("jRun").focus()}
+let JOB={shp:[],dxf:null,ledger:[]};
+function openJob(){JOB={shp:[],dxf:null,ledger:[]};updJob();$("job").classList.add("on");$("jRun").focus()}
 function updJob(){
   $("jZone").textContent=ZONE?`${ZONE.name} (${fmt(ZONE.area||0,2)}㎢ · ${ZONE.crs})`:"없음 — '변경'을 눌러 지정하세요";$("jZone").classList.toggle("warn",!ZONE);
   const k=document.querySelector("input[name=jk]:checked").value;
   $("jShpBox").hidden=$("jShpHelp").hidden=k!=="shp";$("jDxfBox").hidden=$("jDxfHelp").hidden=k!=="dxf";
   const shps=JOB.shp.filter(f=>/\.shp$/i.test(f.name)),zips=JOB.shp.filter(f=>/\.zip$/i.test(f.name));
   const base=n=>n.replace(/\.[^.]+$/,"").replace(/[\s_\-]+/g,"").toLowerCase();
-  const noDbf=shps.filter(s=>!JOB.shp.some(f=>/\.dbf$/i.test(f.name)&&base(f.name)===base(s.name)));
+  const dirOf=f=>(f.webkitRelativePath||f.name).split("/").slice(0,-1).join("/");
+  const noDbf=shps.filter(s=>!JOB.shp.some(f=>/\.dbf$/i.test(f.name)&&dirOf(f)===dirOf(s)&&base(f.name)===base(s.name))&&JOB.shp.filter(f=>/\.dbf$/i.test(f.name)&&dirOf(f)===dirOf(s)).length!==1);
   $("jShpSel").textContent=JOB.shp.length?`SHP ${shps.length}개${zips.length?`, zip ${zips.length}개`:""}: ${shps.slice(0,3).map(f=>f.name).join(", ")}${shps.length>3?" …":""}${noDbf.length?` · .dbf 없음 ${noDbf.length}개`:""}`:"선택 안 함";
   $("jShpSel").classList.toggle("warn",!!noDbf.length);
   $("jDxfSel").textContent=JOB.dxf?JOB.dxf.name:"선택 안 함";
-  $("jLedgerSel").textContent=LEDGER.n?`${fmt(LEDGER.n)}필지 · ${LEDGER.files.join(", ")}`:"없음";
+  const fromDir=JOB.ledger.length?`SHP 폴더에서 찾음(실행 때 읽음): ${JOB.ledger.map(f=>f.name).join(", ")}`:"";
+  $("jLedgerSel").textContent=[LEDGER.n?`${fmt(LEDGER.n)}필지 · ${LEDGER.files.join(", ")}`:(fromDir?"":"없음"),fromDir].filter(Boolean).join(" / ");
 }
 function initJob(){
   $("btnJob").onclick=openJob;
@@ -655,7 +662,9 @@ function initJob(){
   $("jZoneBtn").onclick=()=>$("fZone").click();
   const keep=f=>/\.(shp|dbf|shx|prj|cpg|zip)$/i.test(f.name);
   $("jShpDir").onclick=()=>$("fShpDir").click();
-  $("fShpDir").onchange=e=>{JOB.shp=[...e.target.files].filter(keep);e.target.value="";updJob()};
+  // 폴더 선택: SHP 묶음 + 같은 폴더의 토지대장 엑셀(.xls .xlsx)을 함께 잡음. txt 등 다른 파일은 무시
+  $("fShpDir").onchange=e=>{const all=[...e.target.files];JOB.shp=all.filter(keep);
+    JOB.ledger=all.filter(f=>/\.(xls|xlsx)$/i.test(f.name)&&!f.name.startsWith("~$")&&!LEDGER.files.includes(f.name));e.target.value="";updJob()};
   $("jShpFiles").onclick=()=>$("fShp").click();
   $("fShp").onchange=e=>{JOB.shp=[...e.target.files].filter(keep);e.target.value="";updJob()};
   $("jDxfFiles").onclick=()=>$("fDxf").click();
@@ -665,6 +674,7 @@ function initJob(){
   $("jLedgerClear").onclick=async()=>{LEDGER.files=[];ledgerIndex([]);await idb.set("ledger",null);updJob();applyView()};
   $("jRun").onclick=async()=>{
     const k=document.querySelector("input[name=jk]:checked").value;
+    if(JOB.ledger.length){const ls=JOB.ledger;JOB.ledger=[];await addLedgerFiles(ls)}
     if(k==="shp"&&JOB.shp.length){if(!ZONE){toast("하천구역선을 먼저 지정하세요");return}
       if(!JOB.shp.some(f=>/\.(shp|zip)$/i.test(f.name))){toast(".shp 파일이 없습니다");return}
       $("job").classList.remove("on");await runShp(JOB.shp)}
