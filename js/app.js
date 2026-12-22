@@ -17,7 +17,7 @@ let F=[],GADMIN={},cfg,sel=null,view=[],sortK="ri",sortDir=1,stFilter="all";
 let map,layerParts,layerParcels,riverLayer,selMark,partById={};
 let ZONE=null;   // 저장된 구역선 {name, source, crs, rings, area, saved}
 
-cfg=Object.assign({drop:1,rev:3,dec:0,zone:"하천구역",dzone:"",river:"낙동강",page:70,crs:"EPSG:5176",merge:"1",lastRiver:""},store.get("rj.cfg",{}));
+cfg=Object.assign({drop:1,rev:3,dec:0,zone:"하천구역",dzone:"",river:"낙동강",page:70,areaRule:"full",gukName:"",crs:"EPSG:5176",merge:"1",lastRiver:""},store.get("rj.cfg",{}));
 const saveCfg=()=>store.set("rj.cfg",cfg);
 
 /* ---------- 도면(데이터셋) ---------- */
@@ -59,6 +59,7 @@ function setZone(z,persist){
   $("zoneInfo").textContent=z?`구역선: ${z.name} (${fmt(z.area||0,2)}㎢)`:"구역선: 없음";
   $("zoneInfo").title=z?`${z.source} · ${z.crs} · 저장 ${z.saved||""}`:"";
   if(persist&&z)store.set("rj.zone",z);
+  if($("job").classList.contains("on"))updJob();
 }
 async function loadInitial(){
   // 구역선: 이 브라우저에 저장된 것 → 없으면 저장소의 data/zone.json
@@ -99,6 +100,8 @@ function initControls(){
   $("cDec").onchange=()=>{cfg.dec=+$("cDec").value;saveCfg()};
   $("cZone").oninput=()=>{cfg.zone=$("cZone").value;saveCfg()};
   $("cDzone").value=cfg.dzone;$("cRiver").value=cfg.river;$("cPage").value=cfg.page;
+  $("cGukName").value=cfg.gukName||"";$("cGukName").oninput=()=>{cfg.gukName=$("cGukName").value.trim();saveCfg()};
+  $("cAreaRule").value=cfg.areaRule;$("cAreaRule").onchange=()=>{cfg.areaRule=$("cAreaRule").value;saveCfg()};
   $("cDzone").oninput=()=>{cfg.dzone=$("cDzone").value;saveCfg()};
   $("cRiver").oninput=()=>{cfg.river=$("cRiver").value;saveCfg()};
   $("cPage").oninput=()=>{cfg.page=Math.max(10,parseInt($("cPage").value)||70);saveCfg()};
@@ -195,6 +198,7 @@ function applyView(){
     if(jm&&(f.jimok||"(없음)")!==jm)return false;
     if(q&&!f.jibun.includes(q))return false;
     if(stFilter==="flag")return !!f.flag;
+    if(stFilter==="noledger")return !ledgerOf(f);
     if(stFilter!=="all"&&status(f)!==stFilter)return false;
     return true;
   }).sort(cmp);
@@ -276,6 +280,7 @@ function showDetail(f){
   $("dM").textContent=`편입 ${fmt(f.area_in,2)}㎡ / 도면 ${fmt(f.area_dwg,2)}㎡ (${fmt(f.ratio*100,1)}%) · 자동판단 ${ST_LABEL[auto(f)]} → 현재 ${ST_LABEL[s]}${isManual(f)?"(수동)":""}${f.flag?" · ⚑ "+f.flag:""}`;
   document.querySelectorAll("#dSeg button").forEach(b=>b.className=b.dataset.d===s&&isManual(f)?(s==="in"?"on-in":"on-out"):(b.dataset.d==="auto"&&!isManual(f)?"on-in":""));
   $("dMemo").value=d.memo||"";
+  if(LEDGER.n){const L=ledgerOf(f);$("dM").textContent+=L?` · 대장: ${L.jimokFull||L.jimok} ${fmt(L.area,1)}㎡, ${L.name}${L.share>0?" 외 "+L.share+"인":""} (${L.own})`:" · 대장에 없음"}
 }
 
 /* ---------- 대화상자, 내려받기 ---------- */
@@ -307,7 +312,9 @@ async function runExport(mode,pendAs){
     try{const files=await buildDelivery(DS,pendAs);const names=Object.keys(files);
       if(names.length===1)download(new Blob([files[names[0]]],{type:XL}),names[0]);
       else download(new Blob([fflate.zipSync(files,{level:6})],{type:"application/zip"}),`${cfg.river||"하천"}_지번조서_시군구별_${today()}.zip`);
-      toast(`납품 양식 ${names.length}개 파일을 내보냈습니다`)}catch(e){console.error(e);ask("내보내기 실패",String(e.message||e),[["확인",null]])}
+      const lg=LEDGER.n?` · 토지대장 매칭 ${fmt(LEDGER.last.hit)}/${fmt(LEDGER.last.hit+LEDGER.last.miss)}필지`:" · 토지대장 없음(소유자 칸 비움)";
+      if(LEDGER.n&&LEDGER.last.miss)ask(`납품 양식 ${names.length}개 파일을 내보냈습니다`,`토지대장 매칭 ${fmt(LEDGER.last.hit)}/${fmt(LEDGER.last.hit+LEDGER.last.miss)}필지. 찾지 못한 필지는 지적 칸이 도면면적, 소유자 칸이 빈칸입니다.\n\n시군구별 미매칭: ${Object.entries(LEDGER.last.bySgg||{}).map(([k,v])=>k+" "+fmt(v)).join(", ")}\n예: ${LEDGER.last.missList.join(", ")}`,[["확인",null]]);
+      else toast(`납품 양식 ${names.length}개 파일을 내보냈습니다${lg}`)}catch(e){console.error(e);ask("내보내기 실패",String(e.message||e),[["확인",null]])}
     return}
   if(mode==="cur"){const wb=buildWb([cur],pendAs);download(new Blob([XLSX.write(wb,{bookType:"xlsx",type:"array"})],{type:XL}),`편입조서_${baseName(cur.data.source)}_${today()}.xlsx`);toast("내보냈습니다");return}
   if(mode==="merge"){const wb=buildWb(DS,pendAs);download(new Blob([XLSX.write(wb,{bookType:"xlsx",type:"array"})],{type:XL}),`편입조서_전체${DS.length}개도면_${today()}.xlsx`);toast("내보냈습니다");return}
@@ -338,7 +345,7 @@ function collectRows(dsList,pendAs){
     const rm=new Set(dupRemoved);inc=inc.filter(f=>!rm.has(f))}
   const groups=new Map();
   for(const f of inc){const a=admKey(f);const k=f.pnu?"P"+f.pnu:cfg.merge==="1"&&f.jibun?[...a,f.jibun].join("|"):"#"+f._ds.sig+"#"+f.id;
-    if(!groups.has(k))groups.set(k,{a,jibun:f.jibun,jimok:f.jimok,dwg:0,ain:0,n:0,notes:new Set(),jms:new Set(),src:new Set()});
+    if(!groups.has(k))groups.set(k,{a,jibun:f.jibun,jimok:f.jimok,pnu:f.pnu||"",dwg:0,ain:0,n:0,notes:new Set(),jms:new Set(),src:new Set()});
     const g=groups.get(k);g.dwg+=f.area_dwg;g.ain+=f.area_in;g.n++;g.jms.add(f.jimok);g.src.add(f._ds.data.source);
     const d=decOf(f)||{};if(d.memo)g.notes.add(d.memo);if(f.flag)g.notes.add(f.flag);if(isManual(f))g.notes.add("수동포함");else if(status(f)==="rev")g.notes.add("검토대기→포함");}
   const rows=[...groups.values()].sort((x,y)=>{for(let i=0;i<4;i++){const c=(x.a[i]||"").localeCompare(y.a[i]||"","ko");if(c)return c}
@@ -413,10 +420,10 @@ function runDxf(file,tag){
         if(!m.zones.length){w.terminate();ask("하천구역 레이어 없음","이 도면에서 '구역'이나 '하천'이 들어간 레이어의 닫힌 도형을 찾지 못했습니다.",[["확인",null]]);return resolve(false)}
         const dateOf=s=>{const d=s.match(/(\d{2})\.(\d{2})\.(\d{2})/);return d?d[1]+d[2]+d[3]:""};
         const cand=m.zones.filter(z=>/하천구역/.test(z.layer)&&!/기수립|해치|폐천|홍수/.test(z.layer)).sort((a,b)=>dateOf(b.layer).localeCompare(dateOf(a.layer))||b.area-a.area);
-        const pick=m.zones.find(z=>z.layer===cfg.lastRiver)||cand[0]||m.zones[0];
+        const pick=m.zones.find(z=>z.layer.startsWith("[저장된 구역선] "))||m.zones.find(z=>z.layer===cfg.lastRiver)||cand[0]||m.zones[0];
         const list=m.zones.map(z=>`<label><input type="radio" name="zr" value="${esc(z.layer)}" ${z===pick?"checked":""}> ${esc(z.layer)}<small>${z.count}개 · ${fmt(z.area,2)}㎢</small></label>`).join("");
-        ask(`신규 하천구역 레이어 선택 (${tag})`,`<p style="margin:0 0 6px">${esc(m.name)} · 지적 레이어 ${m.cadLayers}개 · DXF ${esc(m.version)}</p><div class="zlist">${list}</div>`,
-          [["이 레이어로 계산",()=>{const v=document.querySelector("input[name=zr]:checked")?.value;cfg.lastRiver=v;saveCfg();progressDialog(`DXF 처리 ${tag}: ${file.name}`);w.postMessage({cmd:"compute",river:v});return false},"pri"],["건너뛰기",()=>{w.terminate();resolve(false)}]],true);
+        ask(`하천구역 선택 (${tag})`,`<p style="margin:0 0 6px">${esc(m.name)} · 지적 레이어 ${m.cadLayers}개 · DXF ${esc(m.version)}</p><div class="zlist">${list}</div>`,
+          [["이 레이어로 계산",()=>{const v=document.querySelector("input[name=zr]:checked")?.value;if(!v.startsWith("[저장된")){cfg.lastRiver=v;saveCfg()}progressDialog(`DXF 처리 ${tag}: ${file.name}`);w.postMessage({cmd:"compute",river:v});return false},"pri"],["건너뛰기",()=>{w.terminate();resolve(false)}]],true);
       }
       else if(m.type==="done"){
         w.terminate();$("modal").classList.remove("on");
@@ -427,7 +434,7 @@ function runDxf(file,tag){
       }
       else if(m.type==="error"){w.terminate();ask("DXF 처리 실패",m.message,[["확인",null]]);resolve(false)}
     };
-    w.postMessage({cmd:"parse",file});
+    w.postMessage({cmd:"parse",file,zone:ZONE});
   });
 }
 
@@ -440,7 +447,7 @@ async function buildDelivery(dsList,pendAs){
   const {rows}=collectRows(dsList,pendAs);
   const bySgg=new Map();
   for(const g of rows){const k=g.a[0]+"|"+g.a[1];if(!bySgg.has(k))bySgg.set(k,[]);bySgg.get(k).push(g)}
-  const out={};
+  const out={};LEDGER.last={hit:0,miss:0,missList:[]};
   for(const [k,list] of bySgg){
     const [sido,sgg]=k.split("|");
     const wb=await deliveryBook(sido,sgg,list);
@@ -453,7 +460,12 @@ async function buildDelivery(dsList,pendAs){
 }
 async function deliveryBook(sido,sgg,list){
   const river=cfg.river||"낙동강",zone=cfg.dzone||"";
-  const rows=list.map(g=>({zone,loc:loc3(g.a),jibun:g.jibun||"",jimok:g.jimok||"",dwg:Math.round(g.dwg*10)/10,ain:Math.round(g.ain),raw:g}))
+  const rows=list.map(g=>{
+      const L=ledgerOf(g),ratio=g.dwg>0?g.ain/g.dwg:0;let dwg=g.dwg,ain=g.ain,jm=g.jimok||"";
+      if(L){if(L.area>0){dwg=L.area;if(cfg.areaRule==="ratio")ain=L.area*ratio;else if(cfg.areaRule!=="dwg"&&ratio>=0.999)ain=L.area}if(L.jimok)jm=L.jimok}
+      return {zone,loc:loc3(g.a),jibun:g.jibun||"",jimok:jm,dwg:Math.round(dwg*10)/10,ain:Math.round(ain),raw:g,L,
+        addr:L?L.addr:"",name:L?(cfg.gukName&&/국유/.test(L.own)?cfg.gukName:L.name)+(L.share>0?` 외 ${L.share}인`:""):"",gub:L?ownGubun(L.own):""}})
+    .map(r=>{if(LEDGER.n){if(r.L)LEDGER.last.hit++;else{LEDGER.last.miss++;const k=r.loc[0]+" "+r.loc[1];LEDGER.last.bySgg=LEDGER.last.bySgg||{};LEDGER.last.bySgg[k]=(LEDGER.last.bySgg[k]||0)+1;if(LEDGER.last.missList.length<6)LEDGER.last.missList.push(r.loc.join(" ")+" "+(r.jibun||"지번없음"))}}return r})
     .sort((x,y)=>(x.zone.localeCompare(y.zone,"ko"))||x.loc.join(" ").localeCompare(y.loc.join(" "),"ko")||((!x.jibun)-(!y.jibun))||cmpJ(x.jibun,y.jibun));
   const wb=new ExcelJS.Workbook();wb.creator="하천구역 편입 지번조서 앱";
   const F8={name:"돋움",size:8},F10={name:"돋움",size:10};
@@ -466,7 +478,7 @@ async function deliveryBook(sido,sgg,list){
   s1.addRow([river,"","","토지소재지","","","","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","","","구분항",""]);
   s1.addRow(["구역","시.군","구.면","동.리","번지","지목","지적","하천구역","예정지","기존폐천","신생폐천","주소","성명","구분1","구분2"]);
   for(const r of [1,2])s1.getRow(r).eachCell({includeEmpty:true},c=>{c.font=F8;c.border=BD;c.alignment=C});
-  for(const r of rows){const x=s1.addRow([r.zone,...r.loc,r.jibun,r.jimok,r.dwg,r.ain,null,null,null,"","","",""]);
+  for(const r of rows){const x=s1.addRow([r.zone,...r.loc,r.jibun,r.jimok,r.dwg,r.ain,null,null,null,r.addr,r.name,r.gub,""]);
     x.eachCell({includeEmpty:true},c=>{c.font=F8;c.alignment=C});x.getCell(5).numFmt="@";x.getCell(7).numFmt="0";x.getCell(8).numFmt="0"}
   // 2) 하 천 구 역 집 계
   const s2=wb.addWorksheet("하 천 구 역 집 계");
@@ -521,7 +533,7 @@ async function deliveryBook(sido,sgg,list){
       const rw=r0+2+i;s3.getRow(rw).height=22;
       for(const [side,c0] of [[0,0],[1,11]]){
         const it=rows[p+side*N+i];
-        const vals=it?[it.zone,...it.loc,it.jibun,it.jimok,it.dwg,it.ain,"",""]:Array(10).fill("");
+        const vals=it?[it.zone,...it.loc,it.jibun,it.jimok,it.dwg,it.ain,it.addr,it.name]:Array(10).fill("");
         vals.forEach((v,k)=>{const x=s3.getCell(`${col(c0+k)}${rw}`);x.value=v===""?null:v;x.font=F8;x.border=BD;x.alignment=C;if(k===6||k===7)x.numFmt="#,##0_ ";if(k===4)x.numFmt="@"});
       }
     }
@@ -568,6 +580,99 @@ function runShp(files){
   });
 }
 
+/* ---------- 토지대장 (지번별조서 엑셀) ---------- */
+const JIMOK_ABBR={"전":"전","답":"답","과수원":"과","목장용지":"목","임야":"임","광천지":"광","염전":"염","대":"대","공장용지":"장","학교용지":"학","주차장":"차","주유소용지":"주","창고용지":"창","도로":"도","철도용지":"철","제방":"제","하천":"천","구거":"구","유지":"유","양어장":"양","수도용지":"수","공원":"공","체육용지":"체","유원지":"원","종교용지":"종","사적지":"사","묘지":"묘","잡종지":"잡"};
+const ownGubun=o=>!o?"":/국유/.test(o)?"국":/(시\s*도유|군유|시유|구유|도유|공유지)/.test(o)?"공":"사";
+const LEDGER={byPnu:new Map(),byName:new Map(),files:[],n:0,recs:[]};
+let BJDM=null;async function loadBjd(){if(!BJDM){try{BJDM=await(await fetch("data/bjd.json")).json()}catch(e){BJDM={}}}return BJDM}
+const idb={open(){return new Promise((res,rej)=>{const r=indexedDB.open("rj",1);r.onupgradeneeded=()=>r.result.createObjectStore("kv");r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})},
+  async get(k){try{const db=await this.open();return await new Promise(res=>{const t=db.transaction("kv").objectStore("kv").get(k);t.onsuccess=()=>res(t.result);t.onerror=()=>res(null)})}catch(e){return null}},
+  async set(k,v){try{const db=await this.open();await new Promise(res=>{const t=db.transaction("kv","readwrite");t.objectStore("kv").put(v,k);t.oncomplete=res;t.onerror=res})}catch(e){}}};
+function ledgerIndex(recs){LEDGER.byPnu.clear();LEDGER.byName.clear();for(const r of recs){LEDGER.byPnu.set(r.pnu,r);if(r.nk)LEDGER.byName.set(r.nk,r)}LEDGER.n=recs.length;LEDGER.recs=recs;
+  $("ledgerInfo").textContent=LEDGER.n?`토지대장: ${fmt(LEDGER.n)}필지`:"토지대장: 없음";$("ledgerInfo").title=LEDGER.files.join(", ");$("chipNoLedger").hidden=!LEDGER.n}
+function ledgerOf(x){
+  if(!LEDGER.n)return null;
+  if(x.pnu&&LEDGER.byPnu.has(x.pnu))return LEDGER.byPnu.get(x.pnu);
+  const a=x.a||(x._ds?(()=>{const m=adminOf(x);return [m.sido,m.sgg,m.emd,m.ri]})():null);if(!a||!x.jibun)return null;
+  return LEDGER.byName.get([a[0],a[1],a[2],a[3]||a[2],x.jibun].join("|"))||null;
+}
+async function parseLedger(file){
+  const wb=XLSX.read(new Uint8Array(await file.arrayBuffer()),{type:"array"});
+  const B=await loadBjd(),out=[];
+  for(const sn of wb.SheetNames){
+    const A=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:""});
+    const hi=A.findIndex(r=>r.some(c=>/토지코드|PNU|고유번호/i.test(String(c)))&&r.some(c=>/소유|면적/.test(String(c))));
+    if(hi<0)continue;
+    const H=A[hi].map(c=>String(c).replace(/\s/g,""));
+    const ix=(...ns)=>{let i=H.findIndex(h=>ns.includes(h));if(i<0)i=H.findIndex(h=>ns.some(n=>h.includes(n)));return i};
+    const c={code:ix("토지코드","PNU","고유번호"),gb:ix("대장구분"),bon:ix("본번"),bu:ix("부번"),jm:ix("지목"),area:ix("면적"),addr:ix("소유자주소"),name:ix("소유자명","소유자"),own:ix("소유구분"),share:ix("공유인수")};
+    const v=(r,i)=>i>=0?r[i]:"";
+    for(let i=hi+1;i<A.length;i++){
+      const r=A[i];const code=String(v(r,c.code)).replace(/\D/g,"");if(code.length<10)continue;
+      let pnu=code;
+      if(code.length!==19)pnu=code.slice(0,10)+String(parseInt(v(r,c.gb))||1)+String(parseInt(v(r,c.bon))||0).padStart(4,"0")+String(parseInt(v(r,c.bu))||0).padStart(4,"0");
+      const bu=+pnu.slice(15,19),j=(pnu[10]==="2"?"산":"")+(+pnu.slice(11,15))+(bu?"-"+bu:"");
+      const a=B[pnu.slice(0,10)],jf=String(v(r,c.jm)).trim();
+      out.push({pnu,jibun:j,jimok:JIMOK_ABBR[jf]||jf.slice(0,1),jimokFull:jf,area:+v(r,c.area)||0,addr:String(v(r,c.addr)).trim(),name:String(v(r,c.name)).trim(),
+        own:String(v(r,c.own)).replace(/\s+/g," ").trim(),share:+v(r,c.share)||0,nk:a?[a[0],a[1],a[2],a[3]||a[2],j].join("|"):""});
+    }
+  }
+  return out;
+}
+async function addLedgerFiles(files){
+  progressDialog(`토지대장 읽는 중: ${files.length}개 파일`);
+  try{
+    const map=new Map(LEDGER.recs.map(r=>[r.pnu,r]));let n=0;
+    for(const f of files){const recs=await parseLedger(f);if(!recs.length){toast(`${f.name}: 토지코드·소유자 열을 찾지 못했습니다`);continue}
+      for(const r of recs)map.set(r.pnu,r);n+=recs.length;if(!LEDGER.files.includes(f.name))LEDGER.files.push(f.name)}
+    ledgerIndex([...map.values()]);await idb.set("ledger",{files:LEDGER.files,recs:LEDGER.recs});
+    $("modal").classList.remove("on");toast(`토지대장 ${fmt(n)}필지를 읽었습니다 (전체 ${fmt(LEDGER.n)})`);
+  }catch(e){$("modal").classList.remove("on");ask("토지대장 읽기 실패",String(e.message||e),[["확인",null]])}
+  if($("job").classList.contains("on"))updJob();
+  applyView();if(sel)showDetail(sel);
+}
+
+/* ---------- 작업 추가 창 ---------- */
+let JOB={shp:[],dxf:null};
+function openJob(){JOB={shp:[],dxf:null};updJob();$("job").classList.add("on");$("jRun").focus()}
+function updJob(){
+  $("jZone").textContent=ZONE?`${ZONE.name} (${fmt(ZONE.area||0,2)}㎢ · ${ZONE.crs})`:"없음 — '변경'을 눌러 지정하세요";$("jZone").classList.toggle("warn",!ZONE);
+  const k=document.querySelector("input[name=jk]:checked").value;
+  $("jShpBox").hidden=$("jShpHelp").hidden=k!=="shp";$("jDxfBox").hidden=$("jDxfHelp").hidden=k!=="dxf";
+  const shps=JOB.shp.filter(f=>/\.shp$/i.test(f.name)),zips=JOB.shp.filter(f=>/\.zip$/i.test(f.name));
+  const base=n=>n.replace(/\.[^.]+$/,"").replace(/[\s_\-]+/g,"").toLowerCase();
+  const noDbf=shps.filter(s=>!JOB.shp.some(f=>/\.dbf$/i.test(f.name)&&base(f.name)===base(s.name)));
+  $("jShpSel").textContent=JOB.shp.length?`SHP ${shps.length}개${zips.length?`, zip ${zips.length}개`:""}: ${shps.slice(0,3).map(f=>f.name).join(", ")}${shps.length>3?" …":""}${noDbf.length?` · .dbf 없음 ${noDbf.length}개`:""}`:"선택 안 함";
+  $("jShpSel").classList.toggle("warn",!!noDbf.length);
+  $("jDxfSel").textContent=JOB.dxf?JOB.dxf.name:"선택 안 함";
+  $("jLedgerSel").textContent=LEDGER.n?`${fmt(LEDGER.n)}필지 · ${LEDGER.files.join(", ")}`:"없음";
+}
+function initJob(){
+  $("btnJob").onclick=openJob;
+  $("jCancel").onclick=()=>$("job").classList.remove("on");
+  $("job").addEventListener("keydown",e=>{if(e.key==="Escape")$("job").classList.remove("on")});
+  document.querySelectorAll("input[name=jk]").forEach(r=>r.onchange=updJob);
+  $("jZoneBtn").onclick=()=>$("fZone").click();
+  const keep=f=>/\.(shp|dbf|shx|prj|cpg|zip)$/i.test(f.name);
+  $("jShpDir").onclick=()=>$("fShpDir").click();
+  $("fShpDir").onchange=e=>{JOB.shp=[...e.target.files].filter(keep);e.target.value="";updJob()};
+  $("jShpFiles").onclick=()=>$("fShp").click();
+  $("fShp").onchange=e=>{JOB.shp=[...e.target.files].filter(keep);e.target.value="";updJob()};
+  $("jDxfFiles").onclick=()=>$("fDxf").click();
+  $("fDxf").onchange=e=>{JOB.dxf=e.target.files[0]||null;e.target.value="";updJob()};
+  $("jLedger").onclick=()=>$("fLedger").click();
+  $("fLedger").onchange=e=>{const fs=[...e.target.files];e.target.value="";if(fs.length)addLedgerFiles(fs)};
+  $("jLedgerClear").onclick=async()=>{LEDGER.files=[];ledgerIndex([]);await idb.set("ledger",null);updJob();applyView()};
+  $("jRun").onclick=async()=>{
+    const k=document.querySelector("input[name=jk]:checked").value;
+    if(k==="shp"&&JOB.shp.length){if(!ZONE){toast("하천구역선을 먼저 지정하세요");return}
+      if(!JOB.shp.some(f=>/\.(shp|zip)$/i.test(f.name))){toast(".shp 파일이 없습니다");return}
+      $("job").classList.remove("on");await runShp(JOB.shp)}
+    else if(k==="dxf"&&JOB.dxf){$("job").classList.remove("on");await runDxf(JOB.dxf,"1/1")}
+    else{$("job").classList.remove("on");if(LEDGER.n)toast("토지대장을 반영했습니다. 지적을 추가하려면 SHP 폴더나 DXF를 고르세요")}
+  };
+}
+
 function runZone(files){
   let w;try{w=new Worker("js/dxf-worker.js")}catch(e){toast("이 브라우저에서는 처리할 수 없습니다");return}
   progressDialog("구역선 읽는 중");
@@ -597,6 +702,7 @@ function runZone(files){
   w.postMessage({cmd:"parseZones",files});
 }
 
-initControls();initMap();
+initControls();initJob();initMap();
+(async()=>{const L=await idb.get("ledger");if(L&&L.recs){LEDGER.files=L.files||[];ledgerIndex(L.recs)}})();
 loadInitial().catch(e=>{$("src").textContent="오류: "+e.message+" (로컬에서 열 때는 간단한 웹서버가 필요합니다. README 참고)"});
 }

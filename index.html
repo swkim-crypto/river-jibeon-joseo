@@ -70,18 +70,58 @@ header h1{font-size:18px;margin:0;font-weight:700}
   <select id="dsSel" aria-label="도면 선택"></select>
   <span class="hint" id="dsInfo"></span>
   <span class="sp"></span>
-  <button id="btnJson" title="PC에서 tools/preprocess.py 로 만든 .json 파일 (여러 개 가능)">변환 파일 올리기 (.json)</button>
-  <span id="zoneInfo" class="hint" title="SHP 지적 처리에 쓰는 신규 하천구역">구역선: 없음</span>
-  <button id="btnZone" title="하천구역이 든 구역선 DXF(또는 구역 SHP)를 한 번 지정해 두면, SHP 처리 때마다 다시 고를 필요가 없습니다">구역선 설정</button>
-  <button id="btnShp" title="지적 SHP 묶음(.shp .dbf .shx .prj, 또는 zip)을 고르세요. 구역선은 '구역선 설정'에 저장된 것을 씁니다">SHP 지적 처리</button>
-  <button id="btnDxf" class="trial" title="브라우저에서 DXF를 바로 읽어 계산합니다 (시험 기능)">DXF 바로 처리 (시험)</button>
+  <span id="zoneInfo" class="hint" title="신규 하천구역">구역선: 없음</span>
+  <span id="ledgerInfo" class="hint">토지대장: 없음</span>
+  <button id="btnJob" class="pri">+ 작업 추가</button>
+  <button id="btnJson" title="PC에서 tools/convert.bat 으로 만든 .json 파일 (여러 개 가능)">변환 파일 올리기</button>
   <button id="btnDsSave" title="현재 도면의 변환 결과를 .json 으로 저장 (저장소 data 폴더에 넣으면 자동으로 불러옴)">변환 결과 저장</button>
   <button id="btnDsDel">도면 빼기</button>
+  <button id="btnZone" hidden></button><button id="btnShp" hidden></button><button id="btnDxf" hidden></button>
   <input type="file" id="fJson" accept=".json" multiple hidden>
-  <input type="file" id="fDxf" accept=".dxf,.zip" multiple hidden>
+  <input type="file" id="fDxf" accept=".dxf,.zip" hidden>
   <input type="file" id="fZone" accept=".dxf,.shp,.dbf,.prj,.cpg,.shx,.zip" multiple hidden>
-  <input type="file" id="fShp" accept=".shp,.dbf,.prj,.cpg,.shx,.zip,.dxf" multiple hidden>
+  <input type="file" id="fShp" accept=".shp,.dbf,.prj,.cpg,.shx,.zip" multiple hidden>
+  <input type="file" id="fShpDir" webkitdirectory multiple hidden>
+  <input type="file" id="fLedger" accept=".xls,.xlsx,.csv" multiple hidden>
 </div>
+
+<style>
+#job{position:fixed;inset:0;background:rgb(0 0 0/.45);display:none;align-items:center;justify-content:center;z-index:1900}
+#job.on{display:flex}
+#job .box{background:var(--bg);border-radius:10px;padding:18px 20px;max-width:620px;width:calc(100% - 32px);max-height:calc(100% - 32px);overflow:auto;display:flex;flex-direction:column;gap:14px}
+#job h3{margin:0;font-size:17px}
+#job section{border:1px solid var(--line);border-radius:8px;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+#job h4{margin:0;font-size:14px;display:flex;gap:8px;align-items:center}
+#job h4 b{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--in);color:#fff;font-size:12px}
+#job .row2{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+#job small{color:var(--mute);font-size:12px;line-height:1.45}
+#job [hidden]{display:none!important}
+#job .sp{flex:1}
+#job .sel{font-size:13px;color:var(--ink);word-break:break-all}
+#job .sel.warn{color:var(--out)}
+</style>
+<div id="job" role="dialog" aria-modal="true" aria-labelledby="jobT"><div class="box">
+  <h3 id="jobT">작업 추가</h3>
+  <section>
+    <h4><b>1</b>하천구역선</h4>
+    <div class="row2"><span class="sel" id="jZone"></span><span class="sp"></span><button id="jZoneBtn">변경</button></div>
+    <small>저장된 구역선을 씁니다. 다른 구역선을 쓰려면 '변경'에서 하천구역이 든 DXF(또는 구역 SHP)를 고르세요.</small>
+  </section>
+  <section>
+    <h4><b>2</b>지적</h4>
+    <div class="row2"><label><input type="radio" name="jk" value="shp" checked> SHP (연속지적도, 권장)</label><label><input type="radio" name="jk" value="dxf"> DXF 평면도</label></div>
+    <div id="jShpBox" class="row2"><button id="jShpDir">SHP 폴더 선택</button><button id="jShpFiles">파일로 선택</button><span class="sel" id="jShpSel">선택 안 함</span></div>
+    <small id="jShpHelp">SHP가 들어 있는 폴더를 고르면 .shp .dbf .shx .prj를 함께 읽습니다. 폴더에 여러 시군구 SHP가 있으면 모두 처리합니다. 파일로 고를 때는 네 파일을 모두(또는 zip) 고르세요. 브라우저는 보안상 고르지 않은 파일을 읽을 수 없습니다.</small>
+    <div id="jDxfBox" class="row2" hidden><button id="jDxfFiles">DXF 선택</button><span class="sel" id="jDxfSel">선택 안 함</span></div>
+    <small id="jDxfHelp" hidden>평면도 DXF(또는 zip) 하나. 계산 전에 하천구역 레이어를 고르는 창이 뜨고, 저장된 구역선이 미리 선택됩니다. 200MB 도면은 15초 안팎 걸립니다.</small>
+  </section>
+  <section>
+    <h4><b>3</b>토지대장 <small>(선택)</small></h4>
+    <div class="row2"><button id="jLedger">엑셀 선택</button><span class="sel" id="jLedgerSel"></span><span class="sp"></span><button id="jLedgerClear">비우기</button></div>
+    <small>지번별조서 엑셀(.xls .xlsx), 여러 개 가능. 공부면적·지목·소유자·국공사 구분을 조서에 채웁니다. <b>이 브라우저에만 저장되고 저장소에는 올라가지 않습니다</b>(개인정보).</small>
+  </section>
+  <div class="btns"><button class="pri" id="jRun">실행</button><button id="jCancel">닫기</button></div>
+</div></div>
 
 <style>
 main{flex:1;display:grid;grid-template-columns:minmax(0,600px) minmax(0,1fr);min-height:0}
@@ -137,6 +177,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,600px) minmax(0,1fr);min
         <button class="chip" data-s="in" aria-pressed="false">포함</button>
         <button class="chip" data-s="out" aria-pressed="false">제외</button>
         <button class="chip" data-s="flag" aria-pressed="false">지번 확인필요</button>
+        <button class="chip" data-s="noledger" aria-pressed="false" hidden id="chipNoLedger">대장 없음</button>
       </div>
       <select id="fRi" aria-label="리 선택"><option value="">모든 리</option></select>
       <select id="fJm" aria-label="지목 선택"><option value="">모든 지목</option></select>
@@ -186,6 +227,8 @@ table.adm .warn{color:var(--rev);font-size:12px}
           <option value="EPSG:5176">Bessel 동부원점 (EPSG:5176)</option>
           <option value="EPSG:5183">GRS80 동부원점 Y500000 (EPSG:5183)</option>
         </select></label>
+        <label>납품 편입면적 (토지대장이 있을 때)<select id="cAreaRule"><option value="full">전부 편입은 공부면적, 일부는 도면 편입면적</option><option value="ratio">공부면적 × 도면 편입비율</option><option value="dwg">도면 편입면적 그대로</option></select></label>
+        <label>국유지 소유자 표기 통일 (비우면 대장 그대로)<input id="cGukName" placeholder="예: 국(기후에너지환경부)"></label>
         <label>같은 지번 조각 합치기<select id="cMerge"><option value="1">합쳐서 1행</option><option value="0">조각마다 1행</option></select></label>
       </div>
       <div>
@@ -240,7 +283,7 @@ table.adm .warn{color:var(--rev);font-size:12px}
 #modal.on{display:flex}
 #modal .box{background:var(--bg);border-radius:10px;padding:18px 20px;max-width:440px;width:calc(100% - 32px);display:flex;flex-direction:column;gap:12px}
 #modal h3{margin:0;font-size:16px}
-#modal p{margin:0;color:var(--mute)}
+#modal p{margin:0;color:var(--mute);white-space:pre-line}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:8px;display:none;z-index:2100}
 </style>
 <div id="modal" role="dialog" aria-modal="true"><div class="box"><h3 id="mT"></h3><p id="mP"></p><div class="btns" id="mB"></div></div></div>

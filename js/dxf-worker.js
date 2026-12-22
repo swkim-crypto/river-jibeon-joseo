@@ -28,7 +28,7 @@ let S = null; // 읽은 결과
 
 self.onmessage = async (e) => {
   try {
-    if (e.data.cmd === "parse") await parse(e.data.file);
+    if (e.data.cmd === "parse") await parse(e.data.file, false, e.data.zone);
     else if (e.data.cmd === "compute") compute(e.data.river);
     else if (e.data.cmd === "parseShp") await parseShp(e.data.files, e.data.zone);
     else if (e.data.cmd === "parseZones") await parseZones(e.data.files);
@@ -55,7 +55,7 @@ async function getBytes(file) {
   return { bytes: null, name: file.name };
 }
 
-async function parse(file, zonesOnly) {
+async function parse(file, zonesOnly, storedZone) {
   const { bytes, name } = await getBytes(file);
   const total = bytes ? bytes.length : file.size;
   // 버전 확인 → 2007 이전 DXF는 EUC-KR(ANSI_949), 이후는 UTF-8
@@ -91,6 +91,7 @@ async function parse(file, zonesOnly) {
   P.finish();
   if (zonesOnly) return expand(P, name).zones;
   S = expand(P, name);
+  if (storedZone && storedZone.rings) S.zones["[저장된 구역선] " + storedZone.name] = storedZone.rings;
   const zones = Object.entries(S.zones).map(([layer, rings]) => ({ layer, count: rings.length, area: rings.reduce((s, r) => s + Math.abs(ringArea(r)), 0) / 1e6 }))
     .sort((a, b) => b.area - a.area);
   post({ type: "zones", zones, cadLayers: Object.keys(S.polys).length, name, version: ver });
