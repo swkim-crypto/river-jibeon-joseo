@@ -17,7 +17,7 @@ let F=[],GADMIN={},cfg,sel=null,view=[],sortK="ri",sortDir=1,stFilter="all";
 let map,layerParts,layerParcels,riverLayer,selMark,partById={};
 let ZONE=null;   // 저장된 구역선 {name, source, crs, rings, area, saved}
 
-cfg=Object.assign({drop:1,rev:3,dec:0,zone:"하천구역",dzone:"",river:"낙동강",page:70,areaRule:"full",gukName:"",crs:"EPSG:5176",merge:"1",lastRiver:""},store.get("rj.cfg",{}));
+cfg=Object.assign({drop:1,rev:3,dec:0,zone:"하천구역",dzone:"",river:"낙동강",page:30,project:"낙동강 하류",areaRule:"full",gukName:"",crs:"EPSG:5176",merge:"1",lastRiver:""},store.get("rj.cfg",{}));
 const saveCfg=()=>store.set("rj.cfg",cfg);
 
 /* ---------- 도면(데이터셋) ---------- */
@@ -99,12 +99,14 @@ function initControls(){
   $("cDrop").addEventListener("input",onRule);$("cRev").addEventListener("input",onRule);
   $("cDec").onchange=()=>{cfg.dec=+$("cDec").value;saveCfg()};
   $("cZone").oninput=()=>{cfg.zone=$("cZone").value;saveCfg()};
+  if(+cfg.page===70||+cfg.page===40)cfg.page=30;   // 이전 기본값 → 샘플 인쇄(B4 가로 82%) 기준 30줄
+  $("cProject").value=cfg.project||"";$("cProject").oninput=()=>{cfg.project=$("cProject").value;saveCfg()};
   $("cDzone").value=cfg.dzone;$("cRiver").value=cfg.river;$("cPage").value=cfg.page;
   $("cGukName").value=cfg.gukName||"";$("cGukName").oninput=()=>{cfg.gukName=$("cGukName").value.trim();saveCfg()};
   $("cAreaRule").value=cfg.areaRule;$("cAreaRule").onchange=()=>{cfg.areaRule=$("cAreaRule").value;saveCfg()};
   $("cDzone").oninput=()=>{cfg.dzone=$("cDzone").value;saveCfg()};
   $("cRiver").oninput=()=>{cfg.river=$("cRiver").value;saveCfg()};
-  $("cPage").oninput=()=>{cfg.page=Math.max(10,parseInt($("cPage").value)||70);saveCfg()};
+  $("cPage").oninput=()=>{cfg.page=Math.max(5,parseInt($("cPage").value)||30);saveCfg()};
   $("cMerge").onchange=()=>{cfg.merge=$("cMerge").value;saveCfg()};
   $("cCrs").onchange=()=>{cfg.crs=$("cCrs").value;saveCfg();if(cur)buildMapLayers(false);toast("좌표계를 바꿨습니다. 배경지도와 지적선이 맞는지 확인하세요")};
   // 판단 저장/불러오기 (모든 도면을 도면 이름별로)
@@ -475,71 +477,89 @@ async function deliveryBook(sido,sgg,list){
   // 1) 실행
   const s1=wb.addWorksheet("실행");
   s1.columns=Array.from({length:15},()=>({width:W(2275)}));
-  s1.addRow([river,"","","토지소재지","","","","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","","","구분항",""]);
+  s1.addRow([river,"","","토지소재지","","","","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","편입 면적(m2)","                                       소  유  자","","구분항",""]);
   s1.addRow(["구역","시.군","구.면","동.리","번지","지목","지적","하천구역","예정지","기존폐천","신생폐천","주소","성명","구분1","구분2"]);
   for(const r of [1,2])s1.getRow(r).eachCell({includeEmpty:true},c=>{c.font=F8;c.border=BD;c.alignment=C});
   for(const r of rows){const x=s1.addRow([r.zone,...r.loc,r.jibun,r.jimok,r.dwg,r.ain,null,null,null,r.addr,r.name,r.gub,""]);
     x.eachCell({includeEmpty:true},c=>{c.font=F8;c.alignment=C});x.getCell(5).numFmt="@";x.getCell(7).numFmt="0";x.getCell(8).numFmt="0"}
-  // 2) 하 천 구 역 집 계
-  const s2=wb.addWorksheet("하 천 구 역 집 계");
+  s1.pageSetup={paperSize:9,orientation:"portrait"};
+  // 2) 하 천 구 역 집 계 — 샘플처럼 실행 시트를 참조하는 수식(COUNTIFS/SUMIFS) + 계산값
+  const s2=wb.addWorksheet("하 천 구 역 집 계",{views:[{zoomScale:70}]});
   const extra=[...new Set(rows.map(r=>r.jibun?r.jimok:"무지번"))].filter(x=>x&&x!=="무지번"&&!DJIMOK.includes(x));
   const JM=[...DJIMOK,...extra,"무지번"],NC=5+JM.length+1;
-  const wid=[1479,1109,1109,1109,1991,2759,1479,1479,1991,1479,1479,1479,1991,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1991,2759];
-  s2.columns=Array.from({length:NC},(_,i)=>({width:i===NC-1?12:i>=5?Math.max(9,W(wid[i]||1479)):i>=1&&i<=3?7:W(wid[i]||1479)}));
   const col=n=>{let s="";n++;while(n){const m=(n-1)%26;s=String.fromCharCode(65+m)+s;n=Math.floor((n-1)/26)}return s};
-  const last=col(NC-1);
-  s2.mergeCells(`A1:${last}1`);s2.getCell("A1").value=`${river} 하천구역 집계표(${sido} ${sgg})`;s2.getCell("A1").font={name:"돋움",size:22,bold:true};s2.getCell("A1").alignment=C;
+  const last=col(NC-1),NR=rows.length+2;
+  const groups=new Map();for(const r of rows){const k=r.loc.join("|");if(!groups.has(k))groups.set(k,{loc:r.loc,cnt:{},ar:{}});const o=groups.get(k),m=r.jibun?r.jimok||"무지번":"무지번";o.cnt[m]=(o.cnt[m]||0)+1;o.ar[m]=(o.ar[m]||0)+r.ain}
+  // 칸 너비: 샘플 값, 숫자가 안 들어가면 그 지목 칸만 넓힘
+  const wid=[1479,1109,1109,1109,1991,2759,1479,1479,1991,1479,1479,1479,1991,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1479,1991];
+  const maxLen=JM.map(m=>Math.max(...[...groups.values()].map(o=>fmt(o.ar[m]||0).length),fmt([...groups.values()].reduce((s,o)=>s+(o.ar[m]||0),0)).length));
+  s2.columns=Array.from({length:NC},(_,i)=>{let w=i===NC-1?2759/256:W(wid[i]||1479);if(i>=5&&i<NC-1)w=Math.max(w,maxLen[i-5]*0.95+1.5);if(i===NC-1)w=Math.max(w,fmt(rows.reduce((s,r)=>s+r.ain,0)).length*0.95+1.5);return {width:w}});
+  s2.mergeCells(`A1:${last}1`);s2.getCell("A1").value=`${river} 하천구역 집계표(${sido} ${sgg})`;s2.getCell("A1").font={name:"돋움",size:22,bold:true};s2.getCell("A1").alignment={horizontal:"center",vertical:"middle"};
   s2.mergeCells(`A2:${last}2`);
   for(const r of [1,2,3,4,5])s2.getRow(r).height=34.5;
   s2.getCell("A4").value="하천명";s2.getCell("B4").value="시.군";s2.getCell("C4").value="구.면";s2.getCell("D4").value="읍.리";
   for(const c of "ABCD")s2.mergeCells(`${c}4:${c}5`);
   s2.getCell("E4").value="필지수(EA)";s2.getCell("E5").value="편입면적(m2)";
-  s2.mergeCells(`F4:${col(4+JM.length)}4`);s2.getCell("F4").value="지    목    별 ";
+  s2.mergeCells(`F4:${col(4+JM.length)}4`);s2.getCell("F4").value="지    목    별    구    분";
   JM.forEach((m,i)=>s2.getCell(`${col(5+i)}5`).value=m);
   s2.getCell(`${last}4`).value="계";s2.mergeCells(`${last}4:${last}5`);
   const NF='_-* #,##0_-;\\-* #,##0_-;_-* "-"_-;_-@_-';
-  const groups=new Map();for(const r of rows){const k=r.loc.join("|");if(!groups.has(k))groups.set(k,{loc:r.loc,cnt:{},ar:{}});const o=groups.get(k),m=r.jibun?r.jimok||"무지번":"무지번";o.cnt[m]=(o.cnt[m]||0)+1;o.ar[m]=(o.ar[m]||0)+r.ain}
-  let rr=6;const tot={cnt:{},ar:{}};
-  const put=(label,o,first)=>{
-    const c=JM.map(m=>o.cnt[m]||0),a=JM.map(m=>o.ar[m]||0);
-    s2.getRow(rr).values=[first?river:"",...label,"필지수",...c,c.reduce((s,v)=>s+v,0)];
-    s2.getRow(rr+1).values=["","","","","편입면적",...a,a.reduce((s,v)=>s+v,0)];
-    for(const ci of [1,2,3])s2.mergeCells(rr,ci+1,rr+1,ci+1);
-    for(const r of [rr,rr+1]){s2.getRow(r).height=50;for(let ci=6;ci<=NC;ci++)s2.getRow(r).getCell(ci).numFmt=NF}
-    rr+=2};
-  let first=true;for(const o of groups.values()){put(o.loc,o,first);first=false;for(const m in o.cnt){tot.cnt[m]=(tot.cnt[m]||0)+o.cnt[m];tot.ar[m]=(tot.ar[m]||0)+o.ar[m]}}
-  if(rr>8)s2.mergeCells(6,1,rr-1,1);
-  const tr=rr;put(["합  계","",""],tot,false);s2.unMergeCells(tr,2,tr+1,2);s2.unMergeCells(tr,3,tr+1,3);s2.unMergeCells(tr,4,tr+1,4);s2.mergeCells(tr,2,tr+1,4);
-  for(let r=4;r<rr;r++)for(let c=1;c<=NC;c++){const x=s2.getRow(r).getCell(c);x.font=F10;x.border=BD;x.alignment=C}
-  s2.pageSetup={paperSize:9,orientation:"landscape",fitToPage:true,fitToWidth:1,fitToHeight:0};
-  // 3) 하 천 구 역 지 번 조 서 (좌우 2단, 한 단 N줄)
+  const R1=`실행!$C$3:$C$${NR}`,R2=`실행!$D$3:$D$${NR}`,RJ=`실행!$F$3:$F$${NR}`,RB=`실행!$E$3:$E$${NR}`,RA=`실행!$H$3:$H$${NR}`;
+  let rr=6;const first=rr;
+  for(const o of groups.values()){
+    s2.getRow(rr).height=50.1;s2.getRow(rr+1).height=50.1;
+    s2.getCell(rr,1).value=rr===first?river:null;
+    [o.loc[0],o.loc[1],o.loc[2]].forEach((v,i)=>{s2.getCell(rr,2+i).value=v;s2.mergeCells(rr,2+i,rr+1,2+i)});
+    s2.getCell(rr,5).value="필지수";s2.getCell(rr+1,5).value="편입면적";
+    JM.forEach((m,i)=>{const c=col(5+i),cr=`$C${rr}`,dr=`$D${rr}`;
+      const cntF=m==="무지번"?`COUNTIFS(${R1},${cr},${R2},${dr},${RB},"")`:`COUNTIFS(${R1},${cr},${R2},${dr},${RJ},${c}$5,${RB},"<>")`;
+      const sumF=m==="무지번"?`SUMIFS(${RA},${R1},${cr},${R2},${dr},${RB},"")`:`SUMIFS(${RA},${R1},${cr},${R2},${dr},${RJ},${c}$5,${RB},"<>")`;
+      s2.getCell(`${c}${rr}`).value={formula:cntF,result:o.cnt[m]||0};s2.getCell(`${c}${rr+1}`).value={formula:sumF,result:o.ar[m]||0}});
+    const cs=JM.reduce((s,m)=>s+(o.cnt[m]||0),0),as=JM.reduce((s,m)=>s+(o.ar[m]||0),0);
+    s2.getCell(`${last}${rr}`).value={formula:`SUM(F${rr}:${col(4+JM.length)}${rr})`,result:cs};s2.getCell(`${last}${rr+1}`).value={formula:`SUM(F${rr+1}:${col(4+JM.length)}${rr+1})`,result:as};
+    rr+=2}
+  // 합계
+  const tr=rr;s2.getRow(tr).height=50.1;s2.getRow(tr+1).height=50.1;
+  s2.getCell(tr,2).value="합  계";s2.mergeCells(tr,2,tr+1,4);s2.getCell(tr,5).value="필지수";s2.getCell(tr+1,5).value="편입면적";
+  for(let i=0;i<=JM.length;i++){const c=col(5+i);
+    const tc=[...groups.values()].reduce((s,o)=>s+(i<JM.length?(o.cnt[JM[i]]||0):JM.reduce((t,m)=>t+(o.cnt[m]||0),0)),0),ta=[...groups.values()].reduce((s,o)=>s+(i<JM.length?(o.ar[JM[i]]||0):JM.reduce((t,m)=>t+(o.ar[m]||0),0)),0);
+    s2.getCell(`${c}${tr}`).value={formula:`SUMIF($E$${first}:$E$${tr-1},"필지수",${c}$${first}:${c}$${tr-1})`,result:tc};
+    s2.getCell(`${c}${tr+1}`).value={formula:`SUMIF($E$${first}:$E$${tr-1},"편입면적",${c}$${first}:${c}$${tr-1})`,result:ta}}
+  s2.mergeCells(first,1,tr+1,1);
+  for(let r=4;r<=tr+1;r++)for(let c=1;c<=NC;c++){const x=s2.getRow(r).getCell(c);x.font=F10;x.border=BD;x.alignment=C;if(r>=first&&c>=6)x.numFmt=NF}
+  s2.pageSetup={paperSize:12,orientation:"landscape",scale:80,fitToPage:false,horizontalCentered:true,printArea:`A1:${last}${tr+1}`,printTitlesRow:"1:5",
+    margins:{left:0.7875,right:0.7875,top:0.984,bottom:0.984,header:0.5,footer:0.5}};
+  // 3) 하 천 구 역 지 번 조 서 — 좌우 2단, 머리글은 맨 위 한 번(인쇄 때 1~2행 반복), B4 가로 82%, 한 쪽에 좌우 각 N줄
   const s3=wb.addWorksheet("하 천 구 역 지 번 조 서");
   const w3=[1479,1109,1109,1109,1479,967,1991,1991,6200,2787,967,1479,1109,1109,1109,1479,967,1991,1991,6200,2787];
   s3.columns=w3.map(v=>({width:W(v)}));
-  const N=Math.max(10,+cfg.page||70);
-  const head=(r,c0)=>{
+  const N=Math.max(5,+cfg.page||30);
+  const sidoWrap=s=>s.replace(/^(.+?)(광역시|특별시|특별자치시|특별자치도)$/,"$1 $2");   // 샘플처럼 '부산 광역시'
+  const head=c0=>{
     const L=i=>col(c0+i);
-    s3.getCell(`${L(0)}${r}`).value="구역";s3.mergeCells(`${L(0)}${r}:${L(0)}${r+1}`);
-    s3.getCell(`${L(1)}${r}`).value="토지소재지";s3.mergeCells(`${L(1)}${r}:${L(4)}${r}`);
-    ["시.군","구.면","동.리","번.지"].forEach((t,i)=>s3.getCell(`${L(1+i)}${r+1}`).value=t);
-    [["지목",5],["지적",6],["편입면적",7]].forEach(([t,i])=>{s3.getCell(`${L(i)}${r}`).value=t;s3.mergeCells(`${L(i)}${r}:${L(i)}${r+1}`)});
-    s3.getCell(`${L(8)}${r}`).value="소  유  자";s3.mergeCells(`${L(8)}${r}:${L(9)}${r}`);
-    s3.getCell(`${L(8)}${r+1}`).value="주   소";s3.getCell(`${L(9)}${r+1}`).value="성   명";
-    for(const rw of [r,r+1]){s3.getRow(rw).height=20.45;for(let i=0;i<10;i++){const x=s3.getCell(`${L(i)}${rw}`);x.font=F8;x.border=BD;x.alignment=C}}};
-  let r0=1;
-  for(let p=0;p<rows.length;p+=2*N){
-    head(r0,0);head(r0,11);
+    s3.getCell(`${L(0)}1`).value="구역";s3.mergeCells(`${L(0)}1:${L(0)}2`);
+    s3.getCell(`${L(1)}1`).value="토지소재지";s3.mergeCells(`${L(1)}1:${L(4)}1`);
+    ["시.군","구.면","동.리","번.지"].forEach((t,i)=>s3.getCell(`${L(1+i)}2`).value=t);
+    [["지목",5],["지적",6],["편입면적",7]].forEach(([t,i])=>{s3.getCell(`${L(i)}1`).value=t;s3.mergeCells(`${L(i)}1:${L(i)}2`)});
+    s3.getCell(`${L(8)}1`).value="소  유  자";s3.mergeCells(`${L(8)}1:${L(9)}1`);
+    s3.getCell(`${L(8)}2`).value="주   소";s3.getCell(`${L(9)}2`).value="성   명";
+    for(const rw of [1,2]){s3.getRow(rw).height=20.45;for(let i=0;i<10;i++){const x=s3.getCell(`${L(i)}${rw}`);x.font=F8;x.border=BD;x.alignment=C}}};
+  head(0);head(11);
+  const pages=Math.max(1,Math.ceil(rows.length/(2*N)));
+  for(let p=0;p<pages;p++){
     for(let i=0;i<N;i++){
-      const rw=r0+2+i;s3.getRow(rw).height=22;
+      const rw=3+p*N+i;s3.getRow(rw).height=21.95;
       for(const [side,c0] of [[0,0],[1,11]]){
-        const it=rows[p+side*N+i];
-        const vals=it?[it.zone,...it.loc,it.jibun,it.jimok,it.dwg,it.ain,it.addr,it.name]:Array(10).fill("");
+        const it=rows[p*2*N+side*N+i];
+        const vals=it?[it.zone,it.loc[0]===sido?sidoWrap(it.loc[0]):it.loc[0],it.loc[1],it.loc[2],it.jibun,it.jimok,it.dwg,it.ain,it.addr,it.name]:Array(10).fill("");
         vals.forEach((v,k)=>{const x=s3.getCell(`${col(c0+k)}${rw}`);x.value=v===""?null:v;x.font=F8;x.border=BD;x.alignment=C;if(k===6||k===7)x.numFmt="#,##0_ ";if(k===4)x.numFmt="@"});
       }
     }
-    r0+=N+2;if(p+2*N<rows.length)s3.getRow(r0-1).addPageBreak();
+    if(p<pages-1)s3.getRow(2+(p+1)*N).addPageBreak();
   }
-  s3.pageSetup={paperSize:9,orientation:"portrait",fitToPage:true,fitToWidth:1,fitToHeight:0,margins:{left:.4,right:.4,top:.5,bottom:.5,header:.3,footer:.3}};
+  s3.pageSetup={paperSize:12,orientation:"landscape",scale:82,fitToPage:false,horizontalCentered:true,printArea:`A1:U${2+pages*N}`,printTitlesRow:"1:2",
+    margins:{left:0.7875,right:0.7875,top:1.18125,bottom:0.5903,header:0.5,footer:0.3}};
+  s3.headerFooter={oddHeader:`&C&"돋움,굵게"&14${(cfg.project||cfg.river||"")} 하천구역 지번조서(${sido} ${sgg})`};
   return wb;
 }
 function cmpJ(x,y){const p=jibunKey(x||""),q=jibunKey(y||"");for(let i=0;i<3;i++)if(p[i]!==q[i])return p[i]-q[i];return 0}
