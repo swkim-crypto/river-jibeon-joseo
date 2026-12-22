@@ -16,7 +16,7 @@ SHP의 좌표계는 `.prj`에서 읽어 구역선 DXF 좌표계(기본 Bessel �
 
 1. **DWG → DXF**: CAD(EG-BIM 등) 또는 ODA File Converter로 평면도를 DXF로 저장합니다. 폴더 단위 일괄 변환을 권장합니다.
 2. **변환 파일(.json) 만들기**: PC에서 `tools/convert.bat` 위로 끌어다 놓습니다.
-   - **SHP 지적**: 지적 SHP 묶음(.shp .dbf .prj …)과 하천구역이 든 **구역선 DXF를 함께** 끌어다 놓습니다. 지적 SHP마다 `data/shp_<시군구코드>….json`이 생깁니다.
+   - **SHP 지적**: 지적 SHP 묶음(.shp .dbf .shx .prj)만 끌어다 놓으면 `data/zone.json`의 구역선을 씁니다. 다른 구역선을 쓰려면 구역선 DXF를 같이 끌어다 놓습니다. 지적 SHP마다 `data/shp_<시군구코드>….json`이 생깁니다.
    - **DXF 지적**: 평면도 DXF 파일들(또는 폴더)을 끌어다 놓습니다.
    - 처음 한 번 `tools/setup.bat` 실행 (Python 3.10 이상 필요)
    - 하천구역 레이어 이름이 다르면 `tools/list_layers.bat`로 후보를 확인하고 `convert.bat`의 `RIVER` 값을 바꿉니다.
@@ -24,9 +24,13 @@ SHP의 좌표계는 `.prj`에서 읽어 구역선 DXF 좌표계(기본 Bessel �
 3. **앱에서 검토**: `data/` 폴더를 저장소에 push하면 앱이 manifest의 도면을 모두 불러옵니다. 또는 앱의 **변환 파일 올리기**로 .json을 바로 올려도 됩니다(여러 개 가능).
 4. **엑셀 내보내기**: 현재 도면 / 전체 도면 합쳐서 1개 / 도면별 파일 묶음(zip) 중에서 고릅니다.
 
+### 구역선 설정 (한 번만)
+
+앱의 **구역선 설정**에서 하천구역이 든 DXF(또는 구역 SHP)를 고르고 레이어와 좌표계를 정하면, 그 구역선이 브라우저에 저장됩니다. **zone.json 받기**로 받은 파일을 `data/zone.json`에 올리면 모든 사람과 PC 변환 도구가 같은 구역선을 씁니다. 지금 저장소에는 `!!!하천구역(25.07.10)-상류와맞춤`이 들어 있습니다.
+
 ### 앱에서 바로: SHP 지적 처리 (브라우저 계산)
 
-앱의 **SHP 지적 처리** 버튼으로 지적 SHP 묶음(또는 zip)과 구역선 DXF를 함께 고르면, 하천구역과 구역선 좌표계를 고른 뒤 바로 계산합니다. 서버로 파일을 보내지 않습니다. 시험 자료에서 PC 변환 결과와 완전히 같았습니다.
+앱의 **SHP 지적 처리** 버튼으로 지적 SHP 묶음(.shp .dbf .shx .prj, 또는 zip)만 고르면 저장된 구역선으로 바로 계산합니다. 서버로 파일을 보내지 않습니다. 시험 자료에서 PC 변환 결과와 완전히 같았습니다.
 
 ### 시험 기능: DXF 바로 처리 (브라우저 계산)
 
@@ -44,7 +48,9 @@ js/app.js               앱 동작 (목록, 지도, 판단, 엑셀)
 js/dxf-worker.js        브라우저 DXF 계산 (시험 기능)
 data/manifest.json      불러올 변환 파일 목록
 data/*.json             도면별 변환 파일 (tools/preprocess.py 출력)
-data/admin.json         레이어(리) → 시도·시군구·읍면동
+data/admin.json         레이어(리) → 시도·시군구·읍면동 (DXF 지적용)
+data/zone.json          구역선 (신규 하천구역). 앱 '구역선 설정'에서 받은 파일
+data/bjd.json           법정동코드 (PNU → 시도·시군구·읍면동·리)
 data/decisions.json     (선택) 공유할 판단 내용. 앱의 '판단 내용 파일로 저장' 결과
 tools/preprocess.py     DXF → 변환 파일 (여러 개, 폴더 가능, --list-layers)
 tools/*.bat             Windows용 실행 파일

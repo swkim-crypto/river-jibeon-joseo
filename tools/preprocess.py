@@ -336,11 +336,29 @@ def shp_encoding(path):
     return "cp949"   # 국내 연속지적도 기본
 
 
+def sidecar(path, ext):
+    """같은 이름의 .dbf/.prj/.shx/.cpg 찾기. 없으면 밑줄·공백만 다른 이름도 허용"""
+    import os, glob
+    base = os.path.splitext(path)[0]
+    for e in (ext, ext.upper()):
+        if os.path.exists(base + e):
+            return base + e
+    norm = lambda n: re.sub(r"[\s_\-]+", "", os.path.splitext(os.path.basename(n))[0]).lower()
+    for c in glob.glob(os.path.join(os.path.dirname(path) or ".", "*" + ext)) + glob.glob(os.path.join(os.path.dirname(path) or ".", "*" + ext.upper())):
+        if norm(c) == norm(path):
+            return c
+    return None
+
+
 def open_shp(path):
-    import shapefile, os
-    r = shapefile.Reader(path, encoding=shp_encoding(path), encodingErrors="replace")
-    prj = os.path.splitext(path)[0] + ".prj"
-    wkt = open(prj, encoding="utf-8", errors="ignore").read() if os.path.exists(prj) else ""
+    import shapefile
+    dbf, shx = sidecar(path, ".dbf"), sidecar(path, ".shx")
+    if not dbf:
+        raise SystemExit(f"! {path} 와 같은 이름의 .dbf 파일이 없습니다")
+    r = shapefile.Reader(shp=open(path, "rb"), dbf=open(dbf, "rb"), shx=open(shx, "rb") if shx else None,
+                         encoding=shp_encoding(dbf), encodingErrors="replace")
+    prj = sidecar(path, ".prj")
+    wkt = open(prj, encoding="utf-8", errors="ignore").read() if prj else ""
     names = [f[0] for f in r.fields[1:]]
     pnu_f = next((n for n in names if n.upper() == "PNU"), None)
     if not pnu_f and len(r):
@@ -354,7 +372,7 @@ def shp_zone_polys(path, to_crs):
     """PNU가 없는 SHP는 구역선(하천구역 등)으로 봄"""
     from pyproj import Transformer
     r, wkt, _, _ = open_shp(path)
-    tf = Transformer.from_crs(prj_to_proj4(wkt) if wkt else CRS_DEFS["EPSG:5176"], to_crs, always_xy=True)
+    tf = Transformer.from_crs(prj_to_proj4(wkt) if wkt else to_crs, to_crs, always_xy=True)
     return [reproject(tf, shp_rings_to_polys(s)) for s in r.shapes() if s.points]
 
 
@@ -367,9 +385,9 @@ def process_shp(path, zones, river_layer, out_dir, zone_crs, zone_src_name):
     r, wkt, pnu_f, jb_f = open_shp(path)
     if not pnu_f:
         print("  ! PNU 속성을 찾지 못했습니다. 지적 SHP가 맞는지 확인하세요"); return None
-    src = prj_to_proj4(wkt) if wkt else CRS_DEFS["EPSG:5186"]
+    src = prj_to_proj4(wkt) if wkt else zone_crs
     if not wkt:
-        print("  ! .prj 파일이 없어 GRS80 중부원점(EPSG:5186)으로 가정합니다")
+        print("  ! .prj 파일이 없어 구역선과 같은 좌표계로 가정합니다")
     fwd = Transformer.from_crs(src, zone_crs, always_xy=True)
     inv = Transformer.from_crs(zone_crs, src, always_xy=True)
     R = unary_union(zones[river_layer])
@@ -462,9 +480,18 @@ def main():
             for L, g in read_dxf(f, zones_only=True)[2].items():
                 zones[L] += g
             zsrc.append(os.path.basename(f))
+        if not zones:
+            # 구역선을 같이 주지 않으면 저장소의 data/zone.json (앱의 '구역선 설정'에서 받은 파일) 사용
+            zp = next((p for p in (os.path.join(a.out, "zone.json"), os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "zone.json")) if os.path.exists(p)), None)
+            if zp:
+                zj = json.load(open(zp, encoding="utf-8"))
+                zones[zj["name"]] = [Polygon(r).buffer(0) for r in zj["rings"] if len(r) >= 3]
+                zone_crs = CRS_DEFS.get(zj.get("crs", "EPSG:5176"), zone_crs)
+                a.river = zj["name"]; zsrc.append("zone.json (" + zj.get("source", "") + ")")
+                print(f"\n구역선: data/zone.json → {zj['name']} ({zj.get('crs')})")
         river = a.river if a.river in zones else (next(iter(zones)) if len(zones) == 1 else None)
         if not cad or not river:
-            print("\n! SHP 처리에는 PNU가 있는 지적 SHP와, 하천구역이 든 구역선 DXF(또는 SHP)가 함께 필요합니다.")
+            print("\n! SHP 처리에는 PNU가 있는 지적 SHP와 구역선이 필요합니다. 구역선 DXF를 같이 끌어다 놓거나, 앱의 '구역선 설정'에서 받은 zone.json을 data 폴더에 넣으세요.")
             if zones:
                 print("  구역 후보 (닫힌 도형 수, 면적 km2):")
                 for L, n, ar in zone_summary(zones):

@@ -71,12 +71,15 @@ header h1{font-size:18px;margin:0;font-weight:700}
   <span class="hint" id="dsInfo"></span>
   <span class="sp"></span>
   <button id="btnJson" title="PC에서 tools/preprocess.py 로 만든 .json 파일 (여러 개 가능)">변환 파일 올리기 (.json)</button>
-  <button id="btnShp" title="지적 SHP 묶음(.shp .dbf .prj, 또는 zip)과 하천구역이 든 구역선 DXF를 함께 선택하세요">SHP 지적 처리</button>
+  <span id="zoneInfo" class="hint" title="SHP 지적 처리에 쓰는 신규 하천구역">구역선: 없음</span>
+  <button id="btnZone" title="하천구역이 든 구역선 DXF(또는 구역 SHP)를 한 번 지정해 두면, SHP 처리 때마다 다시 고를 필요가 없습니다">구역선 설정</button>
+  <button id="btnShp" title="지적 SHP 묶음(.shp .dbf .shx .prj, 또는 zip)을 고르세요. 구역선은 '구역선 설정'에 저장된 것을 씁니다">SHP 지적 처리</button>
   <button id="btnDxf" class="trial" title="브라우저에서 DXF를 바로 읽어 계산합니다 (시험 기능)">DXF 바로 처리 (시험)</button>
   <button id="btnDsSave" title="현재 도면의 변환 결과를 .json 으로 저장 (저장소 data 폴더에 넣으면 자동으로 불러옴)">변환 결과 저장</button>
   <button id="btnDsDel">도면 빼기</button>
   <input type="file" id="fJson" accept=".json" multiple hidden>
   <input type="file" id="fDxf" accept=".dxf,.zip" multiple hidden>
+  <input type="file" id="fZone" accept=".dxf,.shp,.dbf,.prj,.cpg,.shx,.zip" multiple hidden>
   <input type="file" id="fShp" accept=".shp,.dbf,.prj,.cpg,.shx,.zip,.dxf" multiple hidden>
 </div>
 

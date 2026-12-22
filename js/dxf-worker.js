@@ -30,7 +30,9 @@ self.onmessage = async (e) => {
   try {
     if (e.data.cmd === "parse") await parse(e.data.file);
     else if (e.data.cmd === "compute") compute(e.data.river);
-    else if (e.data.cmd === "parseShp") await parseShp(e.data.files);
+    else if (e.data.cmd === "parseShp") await parseShp(e.data.files, e.data.zone);
+    else if (e.data.cmd === "parseZones") await parseZones(e.data.files);
+    else if (e.data.cmd === "getZone") getZone(e.data.layer, e.data.zoneCrs);
     else if (e.data.cmd === "computeShp") await computeShp(e.data.river, e.data.zoneCrs);
   } catch (err) {
     post({ type: "error", message: String(err && err.message || err) });
@@ -375,7 +377,7 @@ const CRS_DEFS = {
   "EPSG:5187": "+proj=tmerc +lat_0=38 +lon_0=129 +k=1 +x_0=200000 +y_0=600000 +ellps=GRS80 +towgs84=0,0,0,0,0,0,0 +units=m +no_defs",
 };
 function prjToProj4(wkt) {
-  if (!wkt) return CRS_DEFS["EPSG:5186"];
+  if (!wkt) return null;   // .prj 없음 → 구역선 좌표계와 같다고 봄
   const par = (n, d) => { const m = wkt.match(new RegExp('PARAMETER\\[\\s*"' + n + '"\\s*,\\s*([-\\d.eE+]+)', "i")); return m ? +m[1] : d; };
   if (!/PROJCS|PROJCRS/i.test(wkt)) return "+proj=longlat +datum=WGS84 +no_defs";
   const bessel = /bessel/i.test(wkt);
@@ -410,7 +412,16 @@ async function collectFiles(files) {
     } else put(f.name, f);
   }
   for (const s of Object.values(sets)) for (const k of ["shp", "dbf", "prj", "cpg"]) if (s[k] instanceof Blob) s[k] = new Uint8Array(await s[k].arrayBuffer());
-  return { sets: Object.values(sets).filter(s => s.shp && s.dbf), dxfs };
+  // 이름이 조금 다른 .prj/.dbf 짝 맞추기 (밑줄·공백 차이 무시)
+  const norm = n => n.replace(/[\s_\-]+/g, "").toLowerCase();
+  const all = Object.values(sets), main = all.filter(s => s.shp);
+  for (const m of main) for (const k of ["dbf", "prj", "cpg"]) if (!m[k]) {
+    const o = all.find(s => s !== m && s[k] && !s.shp && norm(s.name) === norm(m.name)) || (main.length === 1 ? all.find(s => s !== m && s[k] && !s.shp) : null);
+    if (o) m[k] = o[k];
+  }
+  const missing = main.filter(s => !s.dbf).map(s => s.name);
+  if (missing.length && main.length === missing.length) throw new Error(`.shp와 같은 이름의 .dbf 파일이 함께 선택되지 않았습니다: ${missing.join(", ")}. 파일 선택 창에서 .shp .dbf .prj 를 모두 (Ctrl 또는 Shift로) 골라 주세요.`);
+  return { sets: main.filter(s => s.dbf), dxfs };
 }
 function readDbf(u8, enc) {
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -447,32 +458,33 @@ function shpPolys(rec, tf) {
 }
 function setInfo(s) {
   const enc = s.cpg && /utf/i.test(new TextDecoder().decode(s.cpg)) ? "utf-8" : "euc-kr";
-  const dbf = readDbf(s.dbf, enc);
+  const dbf = readDbf(s.dbf, enc); s.dbf_fields = dbf.fields.map(f => f.name).join(",");
   let pnuF = dbf.fields.find(f => f.name.toUpperCase() === "PNU");
   if (!pnuF && dbf.n) pnuF = dbf.fields.find(f => /^\d{19}$/.test(dbf.get(0, f)));
   return { dbf, pnuF, jbF: dbf.fields.find(f => /JIBUN/i.test(f.name)), proj: prjToProj4(s.prj ? new TextDecoder().decode(s.prj) : "") };
 }
 let SH = null;
-async function parseShp(files) {
+async function parseShp(files, storedZone) {
   progress("파일 확인 중", 0);
   const { sets, dxfs } = await collectFiles(files);
   const cad = [], zoneSets = [];
   for (const s of sets) { const info = setInfo(s); (info.pnuF ? cad : zoneSets).push(Object.assign(s, info)); }
-  if (!cad.length) throw new Error("PNU 속성이 있는 지적 SHP(.shp .dbf .prj 묶음)를 찾지 못했습니다");
+  if (!cad.length) throw new Error(sets.length ? `PNU 속성이 있는 지적 SHP를 찾지 못했습니다. 읽은 SHP: ${sets.map(s => s.name + " [" + s.dbf_fields + "]").join(", ")}` : "지적 SHP를 찾지 못했습니다. .shp .dbf .prj 파일을 모두 골라 주세요");
   const zones = {};
   for (const d of dxfs) { progress("구역선 DXF 읽는 중", 0); const z = await parse(d.blob instanceof File ? d.blob : new File([d.blob], d.name), true); for (const L in z) (zones[L] ||= []).push(...z[L]); }
+  if (storedZone && storedZone.rings) zones["[저장된 구역선] " + storedZone.name] = storedZone.rings;
   SH = { cad, zoneSets, zonesRaw: zones, dxfNames: dxfs.map(d => d.name) };
   const list = Object.entries(zones).map(([layer, rings]) => ({ layer, count: rings.length, area: rings.reduce((s, r) => s + Math.abs(ringArea(r)), 0) / 1e6 }));
   for (const z of zoneSets) list.push({ layer: "[SHP] " + z.name, count: z.dbf.n, area: 0 });
   list.sort((a, b) => b.area - a.area);
-  if (!list.length) throw new Error("구역선이 없습니다. 하천구역이 든 DXF(또는 구역 SHP)를 지적 SHP와 함께 선택하세요");
+  if (!list.length) throw new Error("구역선이 없습니다. 먼저 '구역선 설정'에서 하천구역이 든 DXF를 지정하세요");
   post({ type: "zones", zones: list, cadLayers: cad.length, name: cad.map(c => c.name).join(", "), version: "SHP", shp: true });
 }
 async function computeShp(riverLayer, zoneCrs) {
   const ZC = CRS_DEFS[zoneCrs] || CRS_DEFS["EPSG:5176"];
   let rings;
   if (riverLayer.startsWith("[SHP] ")) {
-    const z = SH.zoneSets.find(s => "[SHP] " + s.name === riverLayer), tf = proj4(z.proj, ZC).forward;
+    const z = SH.zoneSets.find(s => "[SHP] " + s.name === riverLayer), tf = proj4(z.proj || ZC, ZC).forward;
     rings = []; for (const rec of shpRecords(z.shp)) for (const p of shpPolys(rec, tf)) rings.push(p[0]);
   } else rings = SH.zonesRaw[riverLayer];
   if (!rings || !rings.length) throw new Error("구역 도형이 없습니다: " + riverLayer);
@@ -480,7 +492,7 @@ async function computeShp(riverLayer, zoneCrs) {
   const R = rings.length === 1 ? [[rings[0]]] : PC.union(...rings.map(r => [r]));
   const B = await bjd(), datas = [];
   for (const set of SH.cad) {
-    const P2 = proj4(set.proj, ZC), fwd = P2.forward, inv = P2.inverse;
+    const P2 = proj4(set.proj || ZC, ZC), fwd = P2.forward, inv = P2.inverse;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const p of R) for (const [x, y] of p[0]) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
     const cs = [[x0 - 500, y0 - 500], [x1 + 500, y0 - 500], [x0 - 500, y1 + 500], [x1 + 500, y1 + 500]].map(inv);
@@ -527,4 +539,28 @@ async function computeShp(riverLayer, zoneCrs) {
   }
   progress("완료", 100);
   post({ type: "done", datas });
+}
+
+/* ================= 구역선만 따로 읽기 (구역선 설정) ================= */
+let ZS = null;
+async function parseZones(files) {
+  progress("구역선 파일 읽는 중", 0);
+  const { sets, dxfs } = await collectFiles(files);
+  const zones = {};
+  for (const d of dxfs) { const z = await parse(d.blob instanceof File ? d.blob : new File([d.blob], d.name), true); for (const L in z) (zones[L] ||= []).push(...z[L]); }
+  const zsets = sets.map(s => Object.assign(s, setInfo(s))).filter(s => !s.pnuF);
+  ZS = { zones, zsets, src: [...dxfs.map(d => d.name), ...zsets.map(s => s.name + ".shp")].join(", ") };
+  const list = Object.entries(zones).map(([layer, rings]) => ({ layer, count: rings.length, area: rings.reduce((s, r) => s + Math.abs(ringArea(r)), 0) / 1e6 }));
+  for (const z of zsets) list.push({ layer: "[SHP] " + z.name, count: z.dbf.n, area: 0 });
+  list.sort((a, b) => b.area - a.area);
+  if (!list.length) throw new Error("구역선 후보가 없습니다. '구역'이나 '하천'이 들어간 레이어의 닫힌 도형이 있는 DXF(또는 구역 SHP)를 고르세요");
+  post({ type: "zones", zones: list, name: ZS.src, version: "구역선", zoneOnly: true });
+}
+function getZone(layer, zoneCrs) {
+  const ZC = CRS_DEFS[zoneCrs] || CRS_DEFS["EPSG:5176"];
+  let rings;
+  if (layer.startsWith("[SHP] ")) { const z = ZS.zsets.find(s => "[SHP] " + s.name === layer), tf = proj4(z.proj || ZC, ZC).forward; rings = []; for (const rec of shpRecords(z.shp)) for (const p of shpPolys(rec, tf)) rings.push(p[0]); }
+  else rings = ZS.zones[layer];
+  const r3 = r => r.map(([x, y]) => [Math.round(x * 1000) / 1000, Math.round(y * 1000) / 1000]);
+  post({ type: "zone", zone: { name: layer.replace(/^\[SHP\] /, ""), source: ZS.src, crs: zoneCrs, rings: rings.map(r3), area: rings.reduce((s, r) => s + Math.abs(ringArea(r)), 0) / 1e6 } });
 }

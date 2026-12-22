@@ -15,6 +15,7 @@ const ST_LABEL={in:"포함",out:"제외",rev:"검토"};
 let DS=[],cur=null;              // 불러온 도면들, 현재 도면
 let F=[],GADMIN={},cfg,sel=null,view=[],sortK="ri",sortDir=1,stFilter="all";
 let map,layerParts,layerParcels,riverLayer,selMark,partById={};
+let ZONE=null;   // 저장된 구역선 {name, source, crs, rings, area, saved}
 
 cfg=Object.assign({drop:1,rev:3,dec:0,zone:"하천구역",dzone:"",river:"낙동강",page:70,crs:"EPSG:5176",merge:"1",lastRiver:""},store.get("rj.cfg",{}));
 const saveCfg=()=>store.set("rj.cfg",cfg);
@@ -53,7 +54,17 @@ function isManual(f){const d=decOf(f);return !!(d&&d.d)}
 const saveDec=ds=>store.set("rj.dec."+ds.sig,ds.dec);
 function adminOf(f){const ds=f._ds,L=f.layer;return Object.assign({sido:"",sgg:"",emd:"",ri:f.ri},GADMIN[L]||{},ds.data.admin_default?.[L]?.sido?ds.data.admin_default[L]:{},ds.admin[L]||{})}
 
+function setZone(z,persist){
+  ZONE=z;
+  $("zoneInfo").textContent=z?`구역선: ${z.name} (${fmt(z.area||0,2)}㎢)`:"구역선: 없음";
+  $("zoneInfo").title=z?`${z.source} · ${z.crs} · 저장 ${z.saved||""}`:"";
+  if(persist&&z)store.set("rj.zone",z);
+}
 async function loadInitial(){
+  // 구역선: 이 브라우저에 저장된 것 → 없으면 저장소의 data/zone.json
+  let z=store.get("rj.zone",null);
+  if(!z){try{const r=await fetch("data/zone.json",{cache:"no-cache"});if(r.ok)z=await r.json()}catch(e){}}
+  setZone(z,false);
   try{const a=await fetch("data/admin.json",{cache:"no-cache"});if(a.ok)GADMIN=await a.json()}catch(e){}
   let fileDec={};
   try{const r=await fetch("data/decisions.json",{cache:"no-cache"});if(r.ok)fileDec=(await r.json()).decisions||{}}catch(e){}
@@ -110,7 +121,12 @@ function initControls(){
   $("btnJson").onclick=()=>$("fJson").click();
   $("fJson").onchange=async e=>{for(const fl of e.target.files){try{const d=JSON.parse(await fl.text());if(!d.features)throw 0;addDataset(d,fl.name)}catch(err){toast(`${fl.name}: 변환 파일 형식이 아닙니다`)}}e.target.value=""};
   $("btnDxf").onclick=()=>$("fDxf").click();
-  $("btnShp").onclick=()=>$("fShp").click();
+  $("btnShp").onclick=()=>{if(!ZONE){ask("구역선이 없습니다","먼저 '구역선 설정'에서 하천구역이 든 구역선 DXF를 지정하세요. 한 번만 하면 됩니다.",[["구역선 설정",()=>setTimeout(()=>$("fZone").click(),50),"pri"],["취소",null]]);return}$("fShp").click()};
+  $("btnZone").onclick=()=>{
+    if(!ZONE){$("fZone").click();return}
+    ask("구역선 설정",`현재: <b>${esc(ZONE.name)}</b> (${fmt(ZONE.area||0,2)}㎢, ${esc(ZONE.crs)})<br><small>${esc(ZONE.source||"")} · ${esc(ZONE.saved||"")}</small>`,
+      [["다른 구역선 고르기",()=>setTimeout(()=>$("fZone").click(),50),"pri"],["저장소용 파일로 저장 (zone.json)",()=>download(new Blob([JSON.stringify(ZONE)],{type:"application/json"}),"zone.json")],["닫기",null]],true)};
+  $("fZone").onchange=e=>{const files=[...e.target.files];e.target.value="";if(files.length)runZone(files)};
   $("fShp").onchange=e=>{const files=[...e.target.files];e.target.value="";if(files.length)runShp(files)};
   $("fDxf").onchange=e=>{const files=[...e.target.files];e.target.value="";runDxfQueue(files)};
   $("btnDsSave").onclick=()=>{if(!cur)return;const d=Object.assign({},cur.data);delete d._fileDec;
@@ -530,12 +546,14 @@ function runShp(files){
       else if(m.type==="zones"){
         const dateOf=s=>{const d=s.match(/(\d{2})\.(\d{2})\.(\d{2})/);return d?d[1]+d[2]+d[3]:""};
         const cand=m.zones.filter(z=>/하천구역/.test(z.layer)&&!/기수립|해치|폐천|홍수/.test(z.layer)).sort((a,b)=>dateOf(b.layer).localeCompare(dateOf(a.layer))||b.area-a.area);
-        const pick=m.zones.find(z=>z.layer===cfg.lastRiver)||cand[0]||m.zones[0];
+        const stored=m.zones.find(z=>z.layer.startsWith("[저장된 구역선] "));
+        if(stored&&m.zones.length===1){progressDialog("SHP 지적 처리");w.postMessage({cmd:"computeShp",river:stored.layer,zoneCrs:ZONE.crs});return}
+        const pick=stored||m.zones.find(z=>z.layer===cfg.lastRiver)||cand[0]||m.zones[0];
         const list=m.zones.map(z=>`<label><input type="radio" name="zr" value="${esc(z.layer)}" ${z===pick?"checked":""}> ${esc(z.layer)}<small>${z.count}개${z.area?" · "+fmt(z.area,2)+"㎢":""}</small></label>`).join("");
         const crs=`<label style="display:block;margin:8px 0">구역선 DXF 좌표계 <select id="zCrs"><option value="EPSG:5176">Bessel 동부원점 (EPSG:5176)</option><option value="EPSG:5183">GRS80 동부원점 Y500000 (5183)</option><option value="EPSG:5187">GRS80 동부원점 Y600000 (5187)</option><option value="EPSG:5186">GRS80 중부원점 Y600000 (5186)</option></select></label>`;
         ask("신규 하천구역 선택 (SHP 지적)",`<p style="margin:0 0 6px">지적 SHP: ${esc(m.name)}<br>지적 SHP는 .prj 파일의 좌표계를 읽어 구역선 좌표계로 맞춥니다.</p><div class="zlist">${list}</div>${crs}`,
           [["이 구역으로 계산",()=>{const v=document.querySelector("input[name=zr]:checked")?.value,zc=$("zCrs").value;cfg.lastRiver=v;cfg.crs=zc;saveCfg();$("cCrs").value=zc;progressDialog("SHP 지적 처리");w.postMessage({cmd:"computeShp",river:v,zoneCrs:zc});return false},"pri"],["취소",()=>{w.terminate();resolve(false)}]],true);
-        setTimeout(()=>{const s=$("zCrs");if(s)s.value=cfg.crs||"EPSG:5176"},0);
+        setTimeout(()=>{const s=$("zCrs");if(s)s.value=(stored&&ZONE?ZONE.crs:cfg.crs)||"EPSG:5176"},0);
       }
       else if(m.type==="done"){
         w.terminate();$("modal").classList.remove("on");
@@ -546,8 +564,37 @@ function runShp(files){
       }
       else if(m.type==="error"){w.terminate();ask("SHP 처리 실패",m.message,[["확인",null]]);resolve(false)}
     };
-    w.postMessage({cmd:"parseShp",files});
+    w.postMessage({cmd:"parseShp",files,zone:ZONE});
   });
+}
+
+function runZone(files){
+  let w;try{w=new Worker("js/dxf-worker.js")}catch(e){toast("이 브라우저에서는 처리할 수 없습니다");return}
+  progressDialog("구역선 읽는 중");
+  dxfAbort=()=>w.terminate();
+  w.onerror=e=>{w.terminate();ask("구역선 읽기 실패",String(e.message||e),[["확인",null]])};
+  w.onmessage=e=>{
+    const m=e.data;
+    if(m.type==="progress"){const s=$("pgStage"),p=document.querySelector("#prog i");if(s)s.textContent=`${m.stage} ${m.pct}%`;if(p)p.style.width=m.pct+"%"}
+    else if(m.type==="zones"){
+      const dateOf=s=>{const d=s.match(/(\d{2})\.(\d{2})\.(\d{2})/);return d?d[1]+d[2]+d[3]:""};
+      const cand=m.zones.filter(z=>/하천구역/.test(z.layer)&&!/기수립|해치|폐천|홍수/.test(z.layer)).sort((a,b)=>dateOf(b.layer).localeCompare(dateOf(a.layer))||b.area-a.area);
+      const pick=m.zones.find(z=>z.layer===cfg.lastRiver)||cand[0]||m.zones[0];
+      const list=m.zones.map(z=>`<label><input type="radio" name="zr" value="${esc(z.layer)}" ${z===pick?"checked":""}> ${esc(z.layer)}<small>${z.count}개${z.area?" · "+fmt(z.area,2)+"㎢":""}</small></label>`).join("");
+      const crs=`<label style="display:block;margin:8px 0">구역선 좌표계 <select id="zCrs"><option value="EPSG:5176">Bessel 동부원점 (EPSG:5176)</option><option value="EPSG:5183">GRS80 동부원점 Y500000 (5183)</option><option value="EPSG:5187">GRS80 동부원점 Y600000 (5187)</option><option value="EPSG:5186">GRS80 중부원점 Y600000 (5186)</option></select></label>`;
+      ask("구역선으로 쓸 신규 하천구역 선택",`<p style="margin:0 0 6px">${esc(m.name)}</p><div class="zlist">${list}</div>${crs}`,
+        [["이 구역선으로 저장",()=>{const v=document.querySelector("input[name=zr]:checked")?.value,zc=$("zCrs").value;cfg.lastRiver=v;saveCfg();w.postMessage({cmd:"getZone",layer:v,zoneCrs:zc});return false},"pri"],["취소",()=>w.terminate()]],true);
+      setTimeout(()=>{const s=$("zCrs");if(s)s.value=cfg.crs||"EPSG:5176"},0);
+    }
+    else if(m.type==="zone"){
+      w.terminate();$("modal").classList.remove("on");
+      setZone(Object.assign(m.zone,{saved:new Date().toLocaleString("ko-KR")}),true);
+      ask("구역선을 저장했습니다",`<b>${esc(m.zone.name)}</b> (${fmt(m.zone.area,2)}㎢)<br>이 브라우저에 저장되어 다음부터 SHP 묶음만 고르면 됩니다.<br><br>다른 사람도 같은 구역선을 쓰게 하려면 아래 버튼으로 <code>zone.json</code>을 받아 저장소의 <code>data/</code>에 올리세요. PC 변환 도구(convert.bat)도 이 파일을 씁니다.`,
+        [["zone.json 받기",()=>download(new Blob([JSON.stringify(ZONE)],{type:"application/json"}),"zone.json"),"pri"],["닫기",null]],true);
+    }
+    else if(m.type==="error"){w.terminate();ask("구역선 읽기 실패",m.message,[["확인",null]])}
+  };
+  w.postMessage({cmd:"parseZones",files});
 }
 
 initControls();initMap();
