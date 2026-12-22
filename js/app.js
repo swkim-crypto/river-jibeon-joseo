@@ -602,36 +602,61 @@ function ledgerOf(x){
   return LEDGER.byName.get([a[0],a[1],a[2],a[3]||a[2],x.jibun].join("|"))||null;
 }
 async function parseLedger(file){
-  const wb=XLSX.read(new Uint8Array(await file.arrayBuffer()),{type:"array"});
+  // 지역마다 양식이 달라도 읽도록: 머리글 이름으로 열을 찾고, PNU는 ① 법정동코드(토지코드 앞 10자리, 글자일 때만 믿음)
+  // 또는 ② 행정구역 이름 → 법정동코드 + 대장구분 + 본번 + 부번 으로 다시 만든다. (숫자로 저장된 토지코드는 엑셀이 15자리까지만 보관해 뒷자리가 틀림)
+  const wb=XLSX.read(new Uint8Array(await file.arrayBuffer()),{type:"array",dense:true});
   const B=await loadBjd(),out=[];
+  const rev=new Map();for(const [c,v] of Object.entries(B)){const k=v.slice(0,4).filter(Boolean).join(" ");if(!rev.has(k)||v.length===4)rev.set(k,c)}
+  const nameCode=s=>{s=String(s||"").replace(/\s+/g," ").trim();if(!s)return "";if(rev.has(s))return rev.get(s);
+    const t=s.split(" ");for(let n=t.length;n>=2;n--){const k=t.slice(0,n).join(" ");if(rev.has(k))return rev.get(k)}return ""};
+  const stats={rows:0,byCode:0,byName:0,fail:0};
   for(const sn of wb.SheetNames){
     const A=XLSX.utils.sheet_to_json(wb.Sheets[sn],{header:1,raw:true,defval:""});
-    const hi=A.findIndex(r=>r.some(c=>/토지코드|PNU|고유번호/i.test(String(c)))&&r.some(c=>/소유|면적/.test(String(c))));
+    const hi=A.slice(0,30).findIndex(r=>r&&r.some(c=>/토지코드|PNU|고유번호|본번/i.test(String(c)))&&r.some(c=>/소유|면적/.test(String(c))));
     if(hi<0)continue;
-    const H=A[hi].map(c=>String(c).replace(/\s/g,""));
-    const ix=(...ns)=>{let i=H.findIndex(h=>ns.includes(h));if(i<0)i=H.findIndex(h=>ns.some(n=>h.includes(n)));return i};
-    const c={code:ix("토지코드","PNU","고유번호"),gb:ix("대장구분"),bon:ix("본번"),bu:ix("부번"),jm:ix("지목"),area:ix("면적"),addr:ix("소유자주소"),name:ix("소유자명","소유자"),own:ix("소유구분"),share:ix("공유인수")};
-    const v=(r,i)=>i>=0?r[i]:"";
+    const H=A[hi].map(c=>String(c??"").replace(/\s/g,""));
+    const ix=(...ns)=>{let i=H.findIndex(h=>ns.includes(h));if(i<0)i=H.findIndex(h=>h&&ns.some(n=>h.includes(n)));return i};
+    const c={code:ix("토지코드","PNU","고유번호"),adm:ix("행정구역","소재지","토지소재"),gb:ix("대장구분"),bon:ix("본번"),bu:ix("부번"),jm:ix("지목"),area:ix("면적","토지면적"),
+      addr:ix("소유자주소","주소"),name:ix("소유자명","성명","소유자"),own:ix("소유구분"),share:ix("공유인수")};
+    // 행정구역이 여러 칸(시도|시군구|동|전체)으로 나뉜 양식: 뒤따르는 머리글 없는 칸까지 묶어 씀
+    let admEnd=c.adm;while(c.adm>=0&&admEnd+1<H.length&&!H[admEnd+1])admEnd++;
+    const v=(r,i)=>i>=0&&r&&r[i]!=null?r[i]:"";
     for(let i=hi+1;i<A.length;i++){
-      const r=A[i];const code=String(v(r,c.code)).replace(/\D/g,"");if(code.length<10)continue;
-      let pnu=code;
-      if(code.length!==19)pnu=code.slice(0,10)+String(parseInt(v(r,c.gb))||1)+String(parseInt(v(r,c.bon))||0).padStart(4,"0")+String(parseInt(v(r,c.bu))||0).padStart(4,"0");
+      const r=A[i];if(!r||(v(r,c.code)===""&&v(r,c.bon)===""))continue;
+      stats.rows++;
+      const raw=v(r,c.code),codeStr=typeof raw==="string"?raw.replace(/\D/g,""):"";
+      const hasParts=c.bon>=0;
+      let code10="";
+      if(codeStr.length>=10){code10=codeStr.slice(0,10);stats.byCode++}
+      else if(c.adm>=0){const parts=[];for(let k=c.adm;k<=admEnd;k++)parts.push(String(r[k]??"").trim());
+        code10=nameCode(parts[parts.length-1])||nameCode(parts.filter(Boolean).slice(0,4).join(" "))||nameCode(parts[0]);if(code10)stats.byName++}
+      if(!code10){stats.fail++;continue}
+      let pnu;
+      if(hasParts)pnu=code10+String(parseInt(v(r,c.gb))||1)+String(parseInt(v(r,c.bon))||0).padStart(4,"0")+String(parseInt(v(r,c.bu))||0).padStart(4,"0");
+      else if(codeStr.length===19)pnu=codeStr;else{stats.fail++;continue}
       const bu=+pnu.slice(15,19),j=(pnu[10]==="2"?"산":"")+(+pnu.slice(11,15))+(bu?"-"+bu:"");
       const a=B[pnu.slice(0,10)],jf=String(v(r,c.jm)).trim();
       out.push({pnu,jibun:j,jimok:JIMOK_ABBR[jf]||jf.slice(0,1),jimokFull:jf,area:+v(r,c.area)||0,addr:String(v(r,c.addr)).trim(),name:String(v(r,c.name)).trim(),
         own:String(v(r,c.own)).replace(/\s+/g," ").trim(),share:+v(r,c.share)||0,nk:a?[a[0],a[1],a[2],a[3]||a[2],j].join("|"):""});
     }
   }
+  out.stats=stats;
   return out;
 }
 async function addLedgerFiles(files){
   progressDialog(`토지대장 읽는 중: ${files.length}개 파일`);
   try{
     const map=new Map(LEDGER.recs.map(r=>[r.pnu,r]));let n=0;
-    for(const f of files){const recs=await parseLedger(f);if(!recs.length){toast(`${f.name}: 토지코드·소유자 열을 찾지 못했습니다`);continue}
+    const report=[];
+    for(const f of files){const s=$("pgStage");if(s)s.textContent=`읽는 중: ${f.name}`;await new Promise(r=>setTimeout(r,30));
+      const recs=await parseLedger(f);const st=recs.stats||{};
+      report.push(`${f.name}: ${fmt(recs.length)}필지${st.fail?` (위치를 못 정한 행 ${fmt(st.fail)}개)`:""}`);
+      if(!recs.length){continue}
       for(const r of recs)map.set(r.pnu,r);n+=recs.length;if(!LEDGER.files.includes(f.name))LEDGER.files.push(f.name)}
     ledgerIndex([...map.values()]);await idb.set("ledger",{files:LEDGER.files,recs:LEDGER.recs});
-    $("modal").classList.remove("on");toast(`토지대장 ${fmt(n)}필지를 읽었습니다 (전체 ${fmt(LEDGER.n)})`);
+    $("modal").classList.remove("on");
+    if(report.some(x=>/위치를 못 정한|: 0필지/.test(x)))ask("토지대장 읽기",report.join("\n")+`\n\n전체 ${fmt(LEDGER.n)}필지`,[["확인",null]]);
+    else toast(`토지대장 ${fmt(n)}필지를 읽었습니다 (전체 ${fmt(LEDGER.n)})`);
   }catch(e){$("modal").classList.remove("on");ask("토지대장 읽기 실패",String(e.message||e),[["확인",null]])}
   if($("job").classList.contains("on"))updJob();
   applyView();if(sel)showDetail(sel);
